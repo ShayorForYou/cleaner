@@ -305,7 +305,7 @@ pub fn pick_folder() -> Option<String> {
         let pick = || -> windows::core::Result<String> {
             let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL)?;
             d.SetOptions(d.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)?;
-            d.SetTitle(w!("Choose a folder Cleanify should never touch"))?;
+            d.SetTitle(w!("Choose a folder Cleaner should never touch"))?;
             d.Show(Some(crate::window::hwnd()))?;
             let p = d.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
             let s = p.to_string().unwrap_or_default();
@@ -480,7 +480,7 @@ pub fn startup() -> Vec<Startup> {
     let mut out = vec![];
     for (user, view, list) in [(true, KEY_WOW64_64KEY, "Run"), (false, KEY_WOW64_64KEY, "Run"), (false, KEY_WOW64_32KEY, "Run32")] {
         let Some(k) = RegKey::open(hive(user), RUN, KEY_READ | view) else { continue };
-        for name in k.values().into_iter().filter(|n| !n.is_empty() && n != "Cleanify") {
+        for name in k.values().into_iter().filter(|n| !n.is_empty() && n != "Cleaner") {
             let command = expand(&k.text(&name).unwrap_or_default());
             let file = split_command(&command).0;
             out.push(Startup { title: described(&file).unwrap_or_else(|| name.clone()), on: approved(user, list, &name), name, file, user, list });
@@ -527,9 +527,9 @@ pub fn start_with_windows(on: bool) {
     match std::env::current_exe().ok().and_then(|e| e.to_str().map(|s| s.to_string())).filter(|_| on) {
         Some(e) => {
             let v: Vec<u8> = wide(&format!("\"{e}\" --background")).iter().flat_map(|c| c.to_le_bytes()).collect();
-            k.set("Cleanify", REG_SZ, &v);
+            k.set("Cleaner", REG_SZ, &v);
         }
-        None => k.remove("Cleanify"),
+        None => k.remove("Cleaner"),
     }
 }
 
@@ -630,8 +630,8 @@ fn running() -> Vec<Running> {
         }
         let _ = CloseHandle(snap);
     }
-    // Explorer is the desktop itself, and closing Cleanify from inside Cleanify would be odd.
-    let hidden = ["explorer", "cleanify", "textinputhost", "applicationframehost"];
+    // Explorer is the desktop itself, and closing Cleaner from inside Cleaner would be odd.
+    let hidden = ["explorer", "cleaner", "textinputhost", "applicationframehost"];
     let mut v: Vec<Running> = by.into_values().filter(|r| !r.windows.is_empty() && !hidden.contains(&r.name.to_lowercase().as_str())).collect();
     v.sort_by_key(|r| std::cmp::Reverse(r.memory));
     v.truncate(20);
@@ -726,7 +726,7 @@ mod tests {
     #[test]
     fn startup_switches_only_write_to_known_lists() {
         assert!(!write_startup(true, r"..\Evil", "x", true));
-        let name = "cleanify-test-entry";
+        let name = "cleaner-test-entry";
         assert!(write_startup(true, "Run", name, false) && !approved(true, "Run", name));
         assert!(write_startup(true, "Run", name, true) && approved(true, "Run", name));
         if let Some(k) = RegKey::create(HKEY_CURRENT_USER, &format!("{APPROVED}\\Run")) {

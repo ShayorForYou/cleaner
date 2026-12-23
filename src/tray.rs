@@ -33,7 +33,7 @@ impl Tray {
         d.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
         d.uCallbackMessage = WM_TRAY;
         d.hIcon = t.icon;
-        copy(&mut d.szTip, "Cleanify");
+        copy(&mut d.szTip, "Cleaner");
         unsafe {
             let _ = Shell_NotifyIconW(NIM_ADD, &d);
             d.Anonymous.uVersion = NOTIFYICON_VERSION_4;
@@ -70,7 +70,7 @@ pub fn menu(owner: HWND, ready: u64) -> u32 {
     unsafe {
         let Ok(m) = CreatePopupMenu() else { return 0 };
         let clean = if ready > 0 { format!("Clean {} now", crate::ui::kit::size(ready)) } else { "Clean now".into() };
-        for (id, text) in [(OPEN, "Open Cleanify"), (CLEAN, clean.as_str()), (0, ""), (QUIT, "Quit")] {
+        for (id, text) in [(OPEN, "Open Cleaner"), (CLEAN, clean.as_str()), (0, ""), (QUIT, "Quit")] {
             let t = wide(text);
             let flags = if text.is_empty() { MF_SEPARATOR } else { MF_STRING };
             let _ = AppendMenuW(m, flags, id as usize, if text.is_empty() { PCWSTR::null() } else { pcw(&t) });

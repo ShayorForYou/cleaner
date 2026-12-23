@@ -1,4 +1,4 @@
-//! A made-up PC for pictures and for trying the interface. Development builds only, with `CLEANIFY_SAMPLE` set; with it
+//! A made-up PC for pictures and for trying the interface. Development builds only, with `CLEANER_SAMPLE` set; with it
 //! nothing real is read or removed.
 
 use super::index::*;
@@ -9,7 +9,7 @@ use super::*;
 
 pub fn on() -> bool {
     static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *S.get_or_init(|| std::env::var_os("CLEANIFY_SAMPLE").is_some())
+    *S.get_or_init(|| std::env::var_os("CLEANER_SAMPLE").is_some())
 }
 
 const MB: u64 = 1 << 20;

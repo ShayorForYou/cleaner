@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Opens Cleanify on a Mac, with a made-up PC inside it, to look at the interface without Windows.
+# Opens Cleaner on a Mac, with a made-up PC inside it, to look at the interface without Windows.
 #
 #   ./preview-mac.sh          build and open
 #   ./preview-mac.sh --sharp  in the full resolution of a Retina display, at half the speed
@@ -32,7 +32,7 @@ cargo xwin build --release --locked --features dev --target "$TARGET" --target-d
 export WINEPREFIX="$HERE/wine" WINEDEBUG=-all DXVK_LOG_LEVEL=none MVK_CONFIG_LOG_LEVEL=0
 # The last three stop Wine from adding menu entries and from offering to download .NET and a browser.
 export WINEDLLOVERRIDES="d3d11,d3d10core=n;winemenubuilder.exe,mscoree,mshtml=d"
-C="$WINEPREFIX/drive_c/Cleanify"
+C="$WINEPREFIX/drive_c/Cleaner"
 
 if [[ ! -f "$HERE/ready" ]]; then
   echo "• setting up (once)"
@@ -48,7 +48,7 @@ if [[ ! -f "$HERE/ready" ]]; then
   cp "$HERE/dxvk/x64/d3d11.dll" "$HERE/dxvk/x64/d3d10core.dll" "$C/"
   touch "$HERE/ready"
 fi
-cp "target/preview/$TARGET/release/Cleanify.exe" "$C/"
+cp "target/preview/$TARGET/release/Cleaner.exe" "$C/"
 
 want=normal retina=n dpi=96
 if [[ "${1:-}" == "--sharp" ]]; then want=sharp retina=y dpi=192; fi
@@ -61,4 +61,4 @@ fi
 
 echo "• opening; close the window or press Ctrl+Q to end"
 cd "$C"
-CLEANIFY_SAMPLE=1 exec "$WINE" 'C:\Cleanify\Cleanify.exe' >"$HERE/log.txt" 2>&1
+CLEANER_SAMPLE=1 exec "$WINE" 'C:\Cleaner\Cleaner.exe' >"$HERE/log.txt" 2>&1

@@ -1,12 +1,12 @@
-; Cleanify, Windows installer (NSIS 3, Unicode).
+; Cleaner, Windows installer (NSIS 3, Unicode).
 ;
 ; Build with release.sh, or by hand:
-;   makensis -DVERSION=1.0.0 -DEXE=/abs/path/Cleanify.exe -DOUTFILE=/abs/path/Cleanify-Setup-x64.exe installer/Cleanify.nsi
+;   makensis -DVERSION=1.0.0 -DEXE=/abs/path/Cleaner.exe -DOUTFILE=/abs/path/Cleaner-Setup-x64.exe installer/Cleaner.nsi
 ;
 ; Installs for the current user only, so it never asks for administrator rights:
-;   * Cleanify.exe in %LOCALAPPDATA%\Programs\Cleanify
+;   * Cleaner.exe in %LOCALAPPDATA%\Programs\Cleaner
 ;   * a Start menu shortcut, and an entry in Settings > Apps with an uninstaller
-; Uninstalling also removes the settings and the history, and the entry that starts Cleanify with Windows.
+; Uninstalling also removes the settings and the history, and the entry that starts Cleaner with Windows.
 
 Unicode true
 ManifestDPIAware true
@@ -21,18 +21,18 @@ ManifestSupportedOS Win10
   !define VERSION "1.0.0"
 !endif
 !ifndef EXE
-  !error "Pass -DEXE=<path to the built Cleanify.exe>"
+  !error "Pass -DEXE=<path to the built Cleaner.exe>"
 !endif
 !ifndef OUTFILE
-  !define OUTFILE "Cleanify-Setup-x64.exe"
+  !define OUTFILE "Cleaner-Setup-x64.exe"
 !endif
 !ifndef ICON
   !define ICON "${__FILEDIR__}/../assets/app.ico"
 !endif
 
-!define APP        "Cleanify"
-!define EXE_NAME   "Cleanify.exe"
-!define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Cleanify"
+!define APP        "Cleaner"
+!define EXE_NAME   "Cleaner.exe"
+!define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Cleaner"
 
 Name "${APP}"
 OutFile "${OUTFILE}"
@@ -66,11 +66,13 @@ VIAddVersionKey "LegalCopyright"  "Copyright © 2026 ${APP}"
 
 ; Asks a running copy to leave, which lets it save its settings, and ends it if it does not.
 !macro CLOSE_RUNNING
-  FindWindow $0 "CleanifyWindow"
+  FindWindow $0 "CleanerWindow"
   ${If} $0 <> 0
+    ; By number, not by name: another program may be called the same.
+    System::Call 'user32::GetWindowThreadProcessId(p r0, *i .r1)'
     SendMessage $0 ${WM_CLOSE} 1 0 /TIMEOUT=3000
     Sleep 600
-    nsExec::Exec '"$SYSDIR\taskkill.exe" /F /IM ${EXE_NAME}'
+    nsExec::Exec '"$SYSDIR\taskkill.exe" /F /PID $1'
     Pop $0
     Sleep 300
   ${EndIf}
@@ -113,7 +115,7 @@ Section "Uninstall"
   nsExec::Exec '"$INSTDIR\${EXE_NAME}" --forget'
   Pop $0
 
-  ; Only files that belong to Cleanify, by name: the folder may hold something else.
+  ; Only files that belong to Cleaner, by name: the folder may hold something else.
   Delete "$INSTDIR\${EXE_NAME}"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir  "$INSTDIR"

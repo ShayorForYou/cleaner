@@ -1,8 +1,13 @@
 # Changelog
 
+## [1.0.1]
+
+- The program is now called Cleaner; 1.0.0 was called Cleanify.
+- The installer closes only its own running copy, whatever other programs are called.
+
 ## [1.0.0]
 
-The first version of Cleanify for Windows.
+The first version of Cleaner for Windows.
 
 - Cleans temporary files, browser and app caches, thumbnails and crash reports. Graphics caches, old logs, Windows leftovers, the Recycle Bin, recent items, developer caches and empty folders can be added by choice.
 - Cleans by itself every day, week or month, or when the drive is nearly full.

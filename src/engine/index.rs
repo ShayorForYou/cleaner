@@ -453,7 +453,7 @@ mod tests {
     use std::fs;
 
     fn tree(name: &str, files: &[(&str, usize)]) -> String {
-        let base = std::env::temp_dir().join(format!("cleanify-index-{name}-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("cleaner-index-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         for (f, n) in files {
             let p = f.split('/').fold(base.clone(), |a, b| a.join(b));

@@ -63,7 +63,7 @@ impl Model {
     pub fn new() -> Model {
         #[cfg(feature = "dev")]
         if sample() {
-            let settings = Settings { welcomed: std::env::var_os("CLEANIFY_WELCOME").is_none(), theme: std::env::var("CLEANIFY_THEME").ok().and_then(|t| t.parse().ok()).unwrap_or(0), place: std::env::var("CLEANIFY_PLACE").ok().and_then(|p| p.split(' ').filter_map(|n| n.parse().ok()).collect::<Vec<i32>>().try_into().ok()), ..Default::default() };
+            let settings = Settings { welcomed: std::env::var_os("CLEANER_WELCOME").is_none(), theme: std::env::var("CLEANER_THEME").ok().and_then(|t| t.parse().ok()).unwrap_or(0), place: std::env::var("CLEANER_PLACE").ok().and_then(|p| p.split(' ').filter_map(|n| n.parse().ok()).collect::<Vec<i32>>().try_into().ok()), ..Default::default() };
             return Model { settings, history: sample::history(), drives: sample::drives(), bin: (1360 << 20, 41), ..Default::default() };
         }
         Model { settings: Settings::load(), history: store::load_history(), offset: win::local_offset(), drives: win::drives(), ..Default::default() }

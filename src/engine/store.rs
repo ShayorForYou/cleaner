@@ -1,4 +1,4 @@
-//! Settings and the history of cleans, as plain text in %APPDATA%\Cleanify.
+//! Settings and the history of cleans, as plain text in %APPDATA%\Cleaner.
 
 use std::fs;
 use std::path::PathBuf;
@@ -8,10 +8,10 @@ use super::junk::DAY;
 
 pub fn folder() -> PathBuf {
     #[cfg(feature = "dev")]
-    if let Ok(d) = std::env::var("CLEANIFY_DATA") {
+    if let Ok(d) = std::env::var("CLEANER_DATA") {
         return d.into();
     }
-    PathBuf::from(std::env::var("APPDATA").unwrap_or_else(|_| ".".into())).join("Cleanify")
+    PathBuf::from(std::env::var("APPDATA").unwrap_or_else(|_| ".".into())).join("Cleaner")
 }
 fn write(name: &str, text: &str) {
     let dir = folder();

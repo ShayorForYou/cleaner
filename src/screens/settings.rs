@@ -11,7 +11,7 @@ use crate::window::Ask;
 
 pub fn draw(app: &mut App, ui: &mut Ui, a: Rect) {
     let c = ui.c();
-    let b = app.head(ui, a, Page::Settings, concat!("Cleanify ", env!("CARGO_PKG_VERSION")));
+    let b = app.head(ui, a, Page::Settings, concat!("Cleaner ", env!("CARGO_PKG_VERSION")));
     let view = rect(b.x - 8.0, b.y, b.w + 16.0, b.h + 20.0);
     let gap = 20.0;
     let w = ((b.w - gap) / 2.0).floor();
@@ -111,7 +111,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, a: Rect) {
             }
         });
         ui.enter(6, 26.0, |ui| {
-            ui.p.label("Cleanify never goes online. Settings and history stay in your AppData folder.", META, rect(b.x, y + left.max(right) + 28.0, b.w, 20.0), Align::Center, c.muted)
+            ui.p.label("Cleaner never goes online. Settings and history stay in your AppData folder.", META, rect(b.x, y + left.max(right) + 28.0, b.w, 20.0), Align::Center, c.muted)
         });
     });
 }

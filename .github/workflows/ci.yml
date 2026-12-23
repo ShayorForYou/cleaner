@@ -75,7 +75,7 @@ jobs:
           cargo build --release --locked --target "$TARGET" \
             --config "target.$TARGET.rustflags=['--remap-path-prefix=$(cygpath -w "$HOME")=~']"
           mkdir dist
-          cp "target/$TARGET/release/Cleanify.exe" dist/Cleanify-x64.exe
+          cp "target/$TARGET/release/Cleaner.exe" dist/Cleaner-x64.exe
 
       - name: Installer
         shell: pwsh
@@ -83,21 +83,21 @@ jobs:
           $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
           if (-not (Test-Path $nsis)) { choco install nsis -y --no-progress; if ($LASTEXITCODE) { exit 1 } }
           $version = (Select-String -Path Cargo.toml -Pattern '^version *= *"(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-          & $nsis /V2 /INPUTCHARSET UTF8 "/DVERSION=$($version -replace '-.*')" "/DICON=$PWD\assets\app.ico" "/DEXE=$PWD\dist\Cleanify-x64.exe" "/DOUTFILE=$PWD\dist\Cleanify-Setup-x64.exe" installer\Cleanify.nsi
+          & $nsis /V2 /INPUTCHARSET UTF8 "/DVERSION=$($version -replace '-.*')" "/DICON=$PWD\assets\app.ico" "/DEXE=$PWD\dist\Cleaner-x64.exe" "/DOUTFILE=$PWD\dist\Cleaner-Setup-x64.exe" installer\Cleaner.nsi
           if ($LASTEXITCODE) { exit 1 }
 
       # Opening the program only looks around; it cleans nothing until somebody presses the button.
       - name: Install, open and uninstall
         shell: pwsh
         run: |
-          $home_ = "$env:LOCALAPPDATA\Programs\Cleanify"
-          Start-Process dist\Cleanify-Setup-x64.exe /S -Wait
-          if (-not (Test-Path "$home_\Cleanify.exe")) { throw "nothing was installed" }
-          $app = Start-Process "$home_\Cleanify.exe" -PassThru
+          $home_ = "$env:LOCALAPPDATA\Programs\Cleaner"
+          Start-Process dist\Cleaner-Setup-x64.exe /S -Wait
+          if (-not (Test-Path "$home_\Cleaner.exe")) { throw "nothing was installed" }
+          $app = Start-Process "$home_\Cleaner.exe" -PassThru
           Start-Sleep 10
-          if ($app.HasExited) { throw "Cleanify ended by itself with code $($app.ExitCode)" }
+          if ($app.HasExited) { throw "Cleaner ended by itself with code $($app.ExitCode)" }
           $app.Refresh()
-          if ($app.MainWindowHandle -eq 0) { throw "Cleanify shows no window" }
+          if ($app.MainWindowHandle -eq 0) { throw "Cleaner shows no window" }
           "memory $([math]::Round($app.PrivateMemorySize64 / 1MB)) MB, processor $([math]::Round($app.TotalProcessorTime.TotalSeconds, 1)) s in 10 s"
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           $s = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -107,15 +107,15 @@ jobs:
           Start-Process "$home_\Uninstall.exe" /S -Wait
           foreach ($i in 1..20) { if (Test-Path $home_) { Start-Sleep 1 } }
           if (Test-Path $home_) { throw "the uninstaller left $home_ behind" }
-          if (-not $app.HasExited) { throw "Cleanify still runs after uninstalling" }
-          if (Test-Path "$env:APPDATA\Cleanify") { throw "the settings are still there" }
+          if (-not $app.HasExited) { throw "Cleaner still runs after uninstalling" }
+          if (Test-Path "$env:APPDATA\Cleaner") { throw "the settings are still there" }
 
       - name: Checksums
         run: cd dist && sha256sum --text *.exe > SHA256SUMS.txt && cat SHA256SUMS.txt
 
       - uses: actions/upload-artifact@v7
         with:
-          name: cleanify
+          name: cleaner
           path: dist
           if-no-files-found: error
 
@@ -142,7 +142,7 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: cleanify
+          name: cleaner
           path: dist
 
       - name: Publish
@@ -151,7 +151,7 @@ jobs:
         run: |
           (cd dist && sha256sum -c SHA256SUMS.txt)
           notes=".github/release-notes/$TAG.md"
-          args=(--verify-tag --title "Cleanify $TAG")
+          args=(--verify-tag --title "Cleaner $TAG")
           if [ -f "$notes" ]; then args+=(--notes-file "$notes"); else args+=(--generate-notes); fi
           case "$TAG" in *-*) args+=(--prerelease) ;; esac
           gh release create "$TAG" dist/* "${args[@]}"

@@ -50,7 +50,7 @@ fn fenced(_: &str) -> bool {
 }
 #[cfg(test)]
 fn fenced(path: &str) -> bool {
-    let sandbox = std::env::temp_dir().join("cleanify-test-");
+    let sandbox = std::env::temp_dir().join("cleaner-test-");
     let ok = path.starts_with(sandbox.to_str().unwrap()) && !path.split(['\\', '/']).any(|p| p == "..");
     assert!(ok, "a test tried to delete {path}");
     ok

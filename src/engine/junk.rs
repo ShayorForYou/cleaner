@@ -458,7 +458,7 @@ mod tests {
     fn sandbox(name: &str) -> Roots {
         use std::sync::atomic::AtomicU32;
         static N: AtomicU32 = AtomicU32::new(0);
-        let base = std::env::temp_dir().join(format!("cleanify-test-{name}-{}-{}-{}", std::process::id(), now(), N.fetch_add(1, Relaxed)));
+        let base = std::env::temp_dir().join(format!("cleaner-test-{name}-{}-{}-{}", std::process::id(), now(), N.fetch_add(1, Relaxed)));
         let s = |p: &str| {
             let d = p.split('/').fold(base.clone(), |a, b| a.join(b));
             fs::create_dir_all(&d).unwrap();

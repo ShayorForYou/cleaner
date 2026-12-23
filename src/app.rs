@@ -46,7 +46,7 @@ impl Page {
     }
     pub fn title(self) -> &'static str {
         match self {
-            Page::Home => "Cleanify",
+            Page::Home => "Cleaner",
             Page::Clean => "Clean up",
             Page::Files(s) => s.title(),
             Page::Twins => "Duplicates",
@@ -137,7 +137,7 @@ fn opening(ui: &mut Ui, x: f32, y: f32, t: f32) {
 
 /// The name, letter by letter.
 fn name(ui: &mut Ui, x: f32, y: f32, t: f32) {
-    const NAME: &str = "Cleanify";
+    const NAME: &str = "Cleaner";
     let c = ui.c();
     let left = x - ui.p.measure(NAME, DISPLAY).0 / 2.0;
     let was = std::mem::replace(&mut ui.p.moving, true);
@@ -208,7 +208,7 @@ impl App {
         a.dark = a.wants_dark();
         // Pictures of the other screens do not wait for it.
         #[cfg(feature = "dev")]
-        if std::env::var_os("CLEANIFY_OFFSCREEN").is_some() && std::env::var_os("CLEANIFY_SPLASH").is_none() {
+        if std::env::var_os("CLEANER_OFFSCREEN").is_some() && std::env::var_os("CLEANER_SPLASH").is_none() {
             a.splash = None;
         }
         a

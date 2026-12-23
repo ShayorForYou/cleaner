@@ -82,7 +82,7 @@ pub fn suggest(f: &Facts) -> Vec<Suggestion> {
         }
     }
     if f.settings.every == Every::Off {
-        add("auto", 4.0, "Never think about it again".into(), "Let Cleanify clear the safe things once a week.".into(), "Turn on", Do::AutoClean);
+        add("auto", 4.0, "Never think about it again".into(), "Let Cleaner clear the safe things once a week.".into(), "Turn on", Do::AutoClean);
     }
     out.retain(|s| !f.settings.later.iter().any(|(k, until)| k == s.key && *until > f.now));
     out.sort_by(|a, b| b.weight.total_cmp(&a.weight));

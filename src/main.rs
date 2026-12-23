@@ -43,18 +43,18 @@ fn main() {
     if let ["--startup", list, on, name] = args.iter().map(|s| s.as_str()).collect::<Vec<_>>()[..] {
         std::process::exit(!engine::win::write_startup(false, list, name, on == "1") as i32);
     }
-    // Removes the entry that starts Cleanify with Windows; the uninstaller asks for it.
+    // Removes the entry that starts Cleaner with Windows; the uninstaller asks for it.
     if first == "--forget" {
         return engine::win::start_with_windows(false);
     }
 
     std::panic::set_hook(Box::new(|p| log(&format!("stopped: {p}"))));
-    // One Cleanify is enough: a second start brings the first one to the front.
-    let lock = unsafe { CreateMutexW(None, false, w!("Local\\Cleanify")) };
+    // One Cleaner is enough: a second start brings the first one to the front.
+    let lock = unsafe { CreateMutexW(None, false, w!("Local\\Cleaner")) };
     let second = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
     // Pictures are taken several at a time.
     #[cfg(feature = "dev")]
-    let second = second && std::env::var_os("CLEANIFY_OFFSCREEN").is_none();
+    let second = second && std::env::var_os("CLEANER_OFFSCREEN").is_none();
     if second {
         if first != "--background" {
             unsafe {

@@ -1,5 +1,5 @@
 //! Colours by role, type sizes and easing curves. Sizes and motion are the ones Stack uses on Android; the colours
-//! are Cleanify's own: jade and blush.
+//! are Cleaner's own: jade and blush.
 
 use crate::gfx::{Color, Type, fade, mix};
 

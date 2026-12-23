@@ -186,7 +186,7 @@ mod tests {
 
     #[test]
     fn finds_copies_and_nothing_else() {
-        let base = std::env::temp_dir().join(format!("cleanify-twins-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("cleaner-twins-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(base.join("Downloads")).unwrap();
         fs::create_dir_all(base.join("Pictures")).unwrap();

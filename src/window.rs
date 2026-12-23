@@ -27,7 +27,7 @@ use crate::ui::{Key, Ui};
 
 pub const WM_ENGINE: u32 = WM_APP + 1;
 pub const WM_TRAY: u32 = WM_APP + 2;
-pub const CLASS: windows::core::PCWSTR = w!("CleanifyWindow");
+pub const CLASS: windows::core::PCWSTR = w!("CleanerWindow");
 /// Height of the strip at the top that moves the window.
 pub const STRIP: f32 = 44.0;
 const MIN: (f32, f32) = (980.0, 700.0);
@@ -66,7 +66,7 @@ pub fn hwnd() -> HWND {
 /// Pictures for checking are drawn larger than the window.
 #[cfg(feature = "dev")]
 fn zoom() -> f32 {
-    std::env::var("CLEANIFY_ZOOM").ok().and_then(|z| z.parse().ok()).unwrap_or(1.0)
+    std::env::var("CLEANER_ZOOM").ok().and_then(|z| z.parse().ok()).unwrap_or(1.0)
 }
 #[cfg(not(feature = "dev"))]
 fn zoom() -> f32 {
@@ -648,7 +648,7 @@ fn track(hwnd: HWND, on: &mut bool, nc: bool) {
 }
 
 pub fn show_message() -> u32 {
-    unsafe { RegisterWindowMessageW(w!("Cleanify.Show")) }
+    unsafe { RegisterWindowMessageW(w!("Cleaner.Show")) }
 }
 
 pub fn run(app: App, background: bool) -> Result<()> {
@@ -663,7 +663,7 @@ pub fn run(app: App, background: bool) -> Result<()> {
             ..Default::default()
         };
         RegisterClassExW(&class);
-        let title = wide("Cleanify");
+        let title = wide("Cleaner");
         let place = app.model.settings.place;
         let hwnd = CreateWindowExW(
             Default::default(), CLASS, pcw(&title), WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 800, 600, None, None, Some(instance()), None,

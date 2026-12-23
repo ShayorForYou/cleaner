@@ -119,6 +119,9 @@ fn stops_key(stops: &Stops) -> u64 {
     })
 }
 
+/// What the bundled font files call themselves. With any other name Windows quietly takes one of its own fonts.
+const FAMILY: PCWSTR = w!("Cleaner Outfit");
+
 /// The bundled font, loaded straight from the executable.
 fn load_fonts(dw: &IDWriteFactory) -> Result<IDWriteFontCollection> {
     unsafe {
@@ -175,7 +178,7 @@ impl Painter {
                 ..Default::default()
             };
             let mut latency = None;
-            let swap = if cfg!(feature = "dev") && std::env::var_os("CLEANIFY_OFFSCREEN").is_some() {
+            let swap = if cfg!(feature = "dev") && std::env::var_os("CLEANER_OFFSCREEN").is_some() {
                 None
             } else {
                 let mut swap = dxgi_factory.CreateSwapChainForHwnd(&d3d, hwnd, &desc, None, None);
@@ -862,7 +865,7 @@ impl Painter {
         let f = unsafe {
             self.dw
                 .CreateTextFormat(
-                    w!("Cleanify Outfit"), &self.fonts, DWRITE_FONT_WEIGHT(t.weight as i32), DWRITE_FONT_STYLE_NORMAL,
+                    FAMILY, &self.fonts, DWRITE_FONT_WEIGHT(t.weight as i32), DWRITE_FONT_STYLE_NORMAL,
                     DWRITE_FONT_STRETCH_NORMAL, t.size, w!("en-us"),
                 )
                 .ok()?
@@ -1063,7 +1066,7 @@ fn dry() -> bool {
     #[cfg(feature = "dev")]
     {
         static D: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *D.get_or_init(|| std::env::var_os("CLEANIFY_DRY").is_some())
+        *D.get_or_init(|| std::env::var_os("CLEANER_DRY").is_some())
     }
     #[cfg(not(feature = "dev"))]
     false
@@ -1088,4 +1091,17 @@ pub fn wide(s: &str) -> Vec<u16> {
 }
 pub fn pcw(v: &[u16]) -> PCWSTR {
     PCWSTR(v.as_ptr())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_fonts_go_by_the_name_that_is_asked_for() {
+        let name: Vec<u8> = unsafe { FAMILY.as_wide() }.iter().flat_map(|c| c.to_be_bytes()).collect();
+        for data in [REGULAR, MEDIUM] {
+            assert!(data.windows(name.len()).any(|w| w == name));
+        }
+    }
 }

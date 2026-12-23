@@ -1,5 +1,5 @@
 //! Scripted input and pictures of the window, for checking the real program without a person at the mouse.
-//! `CLEANIFY_SCRIPT="wait 1500; shot home; click 300 400; wait 900; shot clean; quit"`
+//! `CLEANER_SCRIPT="wait 1500; shot home; click 300 400; wait 900; shot clean; quit"`
 
 use std::time::Instant;
 
@@ -16,7 +16,7 @@ pub struct Script {
 
 impl Script {
     pub fn new() -> Script {
-        let s = std::env::var("CLEANIFY_SCRIPT").unwrap_or_default();
+        let s = std::env::var("CLEANER_SCRIPT").unwrap_or_default();
         Script {
             steps: s.split(';').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
             at: 0, until: None, times: Vec::new(), last: Instant::now(), gaps: Vec::new(),

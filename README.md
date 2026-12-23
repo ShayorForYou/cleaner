@@ -2,12 +2,12 @@
 
 <img src="docs/icon.png" width="96" alt="">
 
-# Cleanify
+# Cleaner
 
 **Room for what matters: a calm, fast cleaner for Windows 10 and 11.**<br>
 One small program, nothing to set up, and it never goes online.
 
-[Download](../../releases/latest) · [What's new](CHANGELOG.md) · [![CI](https://github.com/ShayorForYou/cleanify-windows/actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
+[Download](../../releases/latest) · [What's new](CHANGELOG.md) · [![CI](https://github.com/ShayorForYou/cleaner/actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
 
 <img src="docs/home.png" width="100%" alt="The first screen: 3.9 GB can go right now, with a card of suggestions, the week as a chart, and tiles for every tool">
 
@@ -61,12 +61,12 @@ Get one of these from the [latest release](../../releases/latest):
 
 | File | |
 |---|---|
-| `Cleanify-Setup-x64.exe` | Installs for you alone, without administrator rights |
-| `Cleanify-x64.exe` | The same program without installing |
+| `Cleaner-Setup-x64.exe` | Installs for you alone, without administrator rights |
+| `Cleaner-x64.exe` | The same program without installing |
 
 The files are not signed yet, so Windows SmartScreen warns the first time you open one: choose *More info › Run anyway*. `SHA256SUMS.txt` in the release has their checksums.
 
-Settings and history are kept in `%APPDATA%\Cleanify`. Uninstalling removes them.
+Settings and history are kept in `%APPDATA%\Cleaner`. Uninstalling removes them.
 
 ## Shortcuts
 

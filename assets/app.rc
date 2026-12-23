@@ -14,13 +14,13 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "CompanyName", "Cleanify"
-      VALUE "FileDescription", "Cleanify"
+      VALUE "CompanyName", "Cleaner"
+      VALUE "FileDescription", "Cleaner"
       VALUE "FileVersion", "{VERSION}"
-      VALUE "InternalName", "Cleanify"
-      VALUE "LegalCopyright", L"Copyright \x00A9 2026 Cleanify"
-      VALUE "OriginalFilename", "Cleanify.exe"
-      VALUE "ProductName", "Cleanify"
+      VALUE "InternalName", "Cleaner"
+      VALUE "LegalCopyright", L"Copyright \x00A9 2026 Cleaner"
+      VALUE "OriginalFilename", "Cleaner.exe"
+      VALUE "ProductName", "Cleaner"
       VALUE "ProductVersion", "{VERSION}"
       VALUE "Comments", "Room for what matters. A calm, fast cleaner for Windows."
     END

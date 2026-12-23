@@ -1,12 +1,12 @@
 [package]
-name = "cleanify"
-version = "1.0.0"
+name = "cleaner"
+version = "1.0.1"
 edition = "2024"
 description = "Room for what matters: a calm, fast cleaner for Windows."
 publish = false
 
 [[bin]]
-name = "Cleanify"
+name = "Cleaner"
 path = "src/main.rs"
 
 [features]
