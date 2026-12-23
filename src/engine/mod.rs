@@ -1,0 +1,148 @@
+//! The part that works: scanning, cleaning, and asking Windows. Everything slow runs on its own thread and reports
+//! back through a queue, so the interface never waits.
+
+pub mod calendar;
+pub mod files;
+pub mod index;
+pub mod junk;
+#[cfg(feature = "dev")]
+pub mod sample;
+pub mod store;
+pub mod suggest;
+pub mod twins;
+pub mod win;
+
+use std::sync::Mutex;
+
+pub use win::quiet_thread;
+
+#[derive(Clone, Debug)]
+pub struct Drive {
+    pub root: String,
+    pub name: String,
+    pub free: u64,
+    pub total: u64,
+    /// The one Windows is on.
+    pub system: bool,
+}
+
+/// Side of a program's icon in pixels.
+pub const ICON: u32 = 48;
+
+#[derive(Clone, Debug, Default)]
+pub struct Program {
+    pub name: String,
+    pub publisher: String,
+    pub version: String,
+    pub size: u64,
+    pub installed: Option<i64>,
+    pub uninstall: String,
+    pub icon: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Startup {
+    pub title: String,
+    pub name: String,
+    pub file: String,
+    pub on: bool,
+    /// Belongs to this account, not to the whole PC.
+    pub user: bool,
+    pub list: &'static str,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Running {
+    pub name: String,
+    pub file: String,
+    pub memory: u64,
+    pub count: usize,
+    pub windows: Vec<isize>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Load {
+    pub cpu: f32,
+    pub memory: u64,
+    pub total: u64,
+    pub uptime: u64,
+    pub running: Vec<Running>,
+}
+
+/// What a worker found out.
+pub enum News {
+    Junk(Vec<junk::Item>),
+    Indexed(Box<index::Index>),
+    Twins(Vec<twins::Set>),
+    Programs(Vec<Program>),
+    Icon(String, Option<Vec<u32>>),
+    Startup(Vec<Startup>),
+    /// Name of a startup entry, the state it should have had, and whether that worked.
+    Switched(String, bool, bool),
+    Load(Load),
+    Drives(Vec<Drive>, (u64, usize)),
+    Cleaned(Done),
+    /// Files that were to go to the Recycle Bin, and whether they did.
+    Recycled(Vec<(u32, bool)>),
+    Keep(String),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Done {
+    pub bytes: u64,
+    pub files: usize,
+    /// Things that are in use and stayed.
+    pub left: usize,
+    pub auto: bool,
+    /// Permission for Windows' own part was refused.
+    pub refused: bool,
+}
+
+static NEWS: Mutex<Vec<News>> = Mutex::new(Vec::new());
+
+pub fn tell(n: News) {
+    if let Ok(mut q) = NEWS.lock() {
+        q.push(n);
+    }
+    crate::window::poke();
+}
+pub fn news() -> Vec<News> {
+    NEWS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default()
+}
+
+/// Icons still to be fetched, and whether a worker is on it.
+static ICONS: Mutex<(Vec<String>, bool)> = Mutex::new((Vec::new(), false));
+
+/// Fetches icons one after the other, the one asked for last first: that is the one on the screen.
+pub fn want_icon(spec: String) {
+    let Ok(mut q) = ICONS.lock() else { return };
+    q.0.push(spec);
+    if std::mem::replace(&mut q.1, true) {
+        return;
+    }
+    work(|| {
+        loop {
+            let Ok(mut q) = ICONS.lock() else { return };
+            let Some(s) = q.0.pop() else {
+                *q = (Vec::new(), false);
+                return;
+            };
+            drop(q);
+            let i = win::icon(&s);
+            tell(News::Icon(s, i));
+        }
+    });
+}
+pub fn forget_icons() {
+    if let Ok(mut q) = ICONS.lock() {
+        q.0.clear();
+    }
+}
+
+/// Runs work away from the interface.
+pub fn work(f: impl FnOnce() + Send + 'static) {
+    std::thread::spawn(move || {
+        quiet_thread();
+        f();
+    });
+}

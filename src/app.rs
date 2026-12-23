@@ -1,0 +1,812 @@
+//! The app between the model and the window: which screen is open, how screens hand over to each other, sheets,
+//! messages and the theme.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::engine::index::Shelf;
+use crate::engine::store::Every;
+use crate::engine::suggest::{Do, Suggestion};
+use crate::engine::{Done, win};
+use crate::gfx::*;
+use crate::model::{Model, Said};
+use crate::screens;
+use crate::ui::kit::*;
+use crate::ui::theme::*;
+use crate::ui::*;
+use crate::window::{Ask, STRIP};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Page {
+    Home,
+    Clean,
+    Files(Shelf),
+    Twins,
+    Apps,
+    Startup,
+    System,
+    Storage,
+    History,
+    Settings,
+}
+
+impl Page {
+    pub fn icon(self) -> &'static str {
+        match self {
+            Page::Home => icons::GRID,
+            Page::Clean => icons::SPARKLE,
+            Page::Files(s) => shelf_icon(s),
+            Page::Twins => icons::TWINS,
+            Page::Apps => icons::BOX,
+            Page::Startup => icons::ROCKET,
+            Page::System => icons::PULSE,
+            Page::Storage => icons::DISK,
+            Page::History => icons::CLOCK,
+            Page::Settings => icons::TUNE,
+        }
+    }
+    pub fn title(self) -> &'static str {
+        match self {
+            Page::Home => "Cleanify",
+            Page::Clean => "Clean up",
+            Page::Files(s) => s.title(),
+            Page::Twins => "Duplicates",
+            Page::Apps => "Apps",
+            Page::Startup => "Startup",
+            Page::System => "System",
+            Page::Storage => "Storage",
+            Page::History => "History",
+            Page::Settings => "Settings",
+        }
+    }
+    fn mood(self) -> Mood {
+        match self {
+            Page::Home => HOME,
+            Page::Clean | Page::Twins | Page::Files(_) => BROWSE,
+            Page::History | Page::System => ACTIVITY,
+            _ => DETAIL,
+        }
+    }
+    /// Key of its icon, which flies between the card on the home screen and the head of the page.
+    pub fn key(self) -> Id {
+        id(self.title(), 0xF17)
+    }
+}
+
+pub fn shelf_icon(s: Shelf) -> &'static str {
+    match s {
+        Shelf::Large => icons::LARGE,
+        Shelf::Downloads => icons::EXPORT,
+        Shelf::Screenshots => icons::FRAME,
+        Shelf::Installers => icons::BOX,
+        Shelf::Images => icons::IMAGE,
+        Shelf::Videos => icons::VIDEO,
+        Shelf::Audio => icons::MUSIC,
+        Shelf::Documents => icons::TEXT,
+        Shelf::Archives => icons::LAYERS,
+        Shelf::All => icons::FILE,
+    }
+}
+
+/// Something a sheet or a message can lead to.
+#[derive(Clone, PartialEq)]
+pub enum Act {
+    Clean,
+    EmptyBin,
+    Recycle(Vec<u32>),
+    Uninstall(String),
+    OpenBin,
+}
+
+#[derive(Clone, PartialEq)]
+pub enum Sheet {
+    Welcome,
+    Confirm { icon: &'static str, title: String, note: String, button: &'static str, act: Act },
+}
+
+pub struct Toast {
+    text: String,
+    act: Option<(&'static str, Act)>,
+    since: f64,
+}
+
+/// How long the mark has the window for itself, and how long it takes to leave, in seconds.
+const SPLASH: f32 = 1.05;
+const LEAVE: f32 = 0.26;
+
+fn welcome_mark(card: Rect) -> Rect {
+    rect(card.cx() - 34.0, card.y + 34.0, 68.0, 68.0)
+}
+
+/// The broom gives one sweep, a glint stays behind, and the name comes up below.
+fn opening(ui: &mut Ui, x: f32, y: f32, t: f32) {
+    let c = ui.c();
+    let part = |from: f32, long: f32| ((t - from) / long).clamp(0.0, 1.0);
+    let come = out(part(0.0, 0.34));
+    ui.p.glow(x, y - 26.0, 190.0, &Palette::light(fade(c.glow_white, 0.9 * come)));
+    let p = part(0.04, 0.72);
+    let swing = -(p * 2.5 * std::f32::consts::PI).cos() * (1.0 - p) * (1.0 - p);
+    let q = part(0.58, 0.36) - 1.0;
+    let glint = if q <= -1.0 { 0.0 } else { 1.0 + 2.7 * q * q * q + 1.7 * q * q };
+    let s = ui.p.state();
+    ui.p.dim(come);
+    ui.p.zoom(0.90 + 0.10 * come, x, y - 26.0);
+    ui.mark_now(rect(x - 52.0, y - 78.0, 104.0, 104.0), swing, glint);
+    ui.p.restore(s);
+    name(ui, x, y + 58.0, t);
+}
+
+/// The name, letter by letter.
+fn name(ui: &mut Ui, x: f32, y: f32, t: f32) {
+    const NAME: &str = "Cleanify";
+    let c = ui.c();
+    let left = x - ui.p.measure(NAME, DISPLAY).0 / 2.0;
+    let was = std::mem::replace(&mut ui.p.moving, true);
+    for i in 0..NAME.len() {
+        let e = out(((t - 0.30 - i as f32 * 0.03) / 0.45).clamp(0.0, 1.0));
+        if e > 0.0 {
+            let dx = ui.p.measure(&NAME[..i], DISPLAY).0;
+            ui.p.text(&NAME[i..i + 1], DISPLAY, left + dx, y + 14.0 * (1.0 - e), fade(c.ink, e));
+        }
+    }
+    ui.p.moving = was;
+}
+
+pub struct App {
+    pub model: Model,
+    pub asks: Vec<Ask>,
+    pub maximise_button: Rect,
+    /// A message for the tray.
+    pub notice: Option<(String, String)>,
+
+    pub page: Page,
+    back: Vec<Page>,
+    /// The page that is leaving, and since when.
+    old: Option<(Page, f64)>,
+    slot: usize,
+    sheet: Option<Sheet>,
+    /// Kept while the sheet closes.
+    last_sheet: Option<Sheet>,
+    toast: Option<Toast>,
+    dark: bool,
+    spread: Option<f64>,
+    /// Where the new theme spreads from, when not from its button.
+    pub theme_from: Option<(f32, f32)>,
+    fresh: bool,
+    /// Seconds since the program opened, while the splash plays.
+    splash: Option<f32>,
+    /// How far the mark had come when it began to leave.
+    drawn: f32,
+
+    pub scrolls: HashMap<Id, Scroll>,
+    pub leaving: Option<(Suggestion, f64)>,
+    pub unfolded: HashSet<crate::engine::junk::Group>,
+    pub files: screens::files::State,
+    pub chosen: HashSet<u32>,
+    pub apps_field: Field,
+    pub apps_sort: usize,
+    /// While an uninstaller runs, the list is read again every few seconds until this time.
+    pub apps_until: f64,
+    pub apps_next: f64,
+    pub range: usize,
+    pub at: usize,
+    /// Number and size of the files on each shelf, for the cards.
+    pub sums: HashMap<Shelf, (usize, u64)>,
+    pub pictures: HashMap<String, Picture>,
+    pub pictures_of: u64,
+    pub loads: Vec<f32>,
+}
+
+impl App {
+    pub fn new() -> App {
+        let model = Model::new();
+        let mut a = App {
+            asks: vec![], maximise_button: Rect::default(), notice: None, page: Page::Home, back: vec![], old: None, slot: 0,
+            sheet: (!model.settings.welcomed).then_some(Sheet::Welcome), last_sheet: None, toast: None, dark: false, spread: None, theme_from: None, fresh: true, splash: Some(0.0), drawn: 0.0,
+            scrolls: HashMap::new(), leaving: None, unfolded: HashSet::new(), files: Default::default(), chosen: HashSet::new(), apps_field: Field::default(),
+            apps_sort: 0, apps_until: 0.0, apps_next: 0.0, range: 0, at: 6, sums: HashMap::new(), pictures: HashMap::new(), pictures_of: 0, loads: vec![], model,
+        };
+        a.dark = a.wants_dark();
+        // Pictures of the other screens do not wait for it.
+        #[cfg(feature = "dev")]
+        if std::env::var_os("CLEANIFY_OFFSCREEN").is_some() && std::env::var_os("CLEANIFY_SPLASH").is_none() {
+            a.splash = None;
+        }
+        a
+    }
+
+    fn wants_dark(&self) -> bool {
+        match self.model.settings.theme {
+            0 => false,
+            1 => true,
+            _ => win::dark_theme(),
+        }
+    }
+
+    // ── what the window asks ──
+
+    pub fn dark(&self) -> bool {
+        self.dark
+    }
+    pub fn opened(&mut self) {
+        self.fresh = true;
+        self.model.scan(false);
+    }
+    pub fn hidden(&mut self) {
+        self.pictures = HashMap::new();
+        self.sums = HashMap::new();
+        self.files = Default::default();
+        self.chosen = HashSet::new();
+        crate::engine::forget_icons();
+        self.splash = None;
+        self.model.icons = HashMap::new();
+        self.model.programs = None;
+        self.model.watch(false);
+        self.model.forget_files();
+        (self.page, self.old, self.back) = (Page::Home, None, vec![]);
+    }
+    pub fn wants_tray(&self) -> bool {
+        self.model.settings.tray
+    }
+    pub fn chores(&mut self, _shown: bool) {
+        self.model.chores();
+    }
+    pub fn receive(&mut self) {
+        let had = (self.model.index.as_ref().map(|x| x.at), self.model.load.as_ref().map(|l| l.cpu));
+        if let Some(d) = self.model.receive() {
+            self.finished(d);
+        }
+        if let Some(l) = &self.model.load
+            && had.1 != Some(l.cpu)
+        {
+            self.loads.push(l.cpu);
+            let n = self.loads.len().saturating_sub(48);
+            self.loads.drain(..n);
+        }
+        if self.model.index.as_ref().map(|x| x.at) != had.0 {
+            // Numbers of files mean something else in a new index.
+            self.chosen.clear();
+        }
+        for s in std::mem::take(&mut self.model.said) {
+            match s {
+                Said::Text(t) => self.say(t, None),
+                Said::Binned(n, b) => {
+                    self.chosen.clear();
+                    self.say(format!("{} in the Recycle Bin  ·  {}", count(n, "file"), size(b)), Some(("Open", Act::OpenBin)));
+                }
+            }
+        }
+        self.sums = match &self.model.index {
+            Some(x) => [Shelf::Large, Shelf::Downloads, Shelf::Screenshots, Shelf::Installers]
+                .into_iter()
+                .map(|s| (s, x.total(s)))
+                .collect(),
+            None => HashMap::new(),
+        };
+    }
+    /// A clean without a scene of its own came to an end.
+    fn finished(&mut self, d: Done) {
+        if d.bytes == 0 {
+            if !d.auto {
+                self.say("Nothing to clean".into(), None);
+                self.notice = Some(("All clean".into(), "There was nothing to remove.".into()));
+            }
+            return;
+        }
+        self.say(format!("{} freed", size(d.bytes)), None);
+        if self.model.settings.tell || !d.auto {
+            self.notice = Some((format!("{} freed", size(d.bytes)), format!("{} removed. Nothing of yours was touched.", count(d.files, "file"))));
+        }
+    }
+    pub fn ready_bytes(&self) -> u64 {
+        self.model.safe_bytes()
+    }
+    pub fn clean_quietly(&mut self, asked: bool) {
+        self.model.clean_quietly(asked);
+    }
+    pub fn may_quit(&self) -> bool {
+        true
+    }
+    pub fn quit(&mut self) {
+        self.model.stop_cleaning();
+        self.model.settings.save();
+    }
+    pub fn system_theme_changed(&mut self) -> bool {
+        let d = self.wants_dark();
+        std::mem::replace(&mut self.dark, d) != d
+    }
+    /// Light, dark, like Windows. The window has just kept a picture of the old one.
+    pub fn switch_theme(&mut self, ui: Option<&mut Ui>) {
+        self.model.settings.theme = (self.model.settings.theme + 1) % 3;
+        self.model.settings.save();
+        let changed = self.system_theme_changed();
+        if let Some(ui) = ui {
+            if changed && !ui.calm {
+                self.spread = Some(ui.now);
+            } else {
+                ui.p.forget();
+            }
+            ui.animating = true;
+        }
+    }
+
+    // ── moving around ──
+
+    pub fn go(&mut self, ui: &mut Ui, to: Page) {
+        if to == self.page {
+            return;
+        }
+        self.back.push(self.page);
+        self.turn_to(ui, to);
+    }
+    pub fn go_back(&mut self, ui: &mut Ui) {
+        if self.page == Page::Clean && self.model.done.take().is_some() {
+            self.model.scan(false);
+        }
+        if let Some(p) = self.back.pop() {
+            self.turn_to(ui, p);
+        }
+    }
+    fn turn_to(&mut self, ui: &mut Ui, to: Page) {
+        self.old = Some((self.page, ui.now));
+        self.page = to;
+        self.slot = 1 - self.slot;
+        ui.flights[self.slot].clear();
+        ui.intro = ui.now;
+        ui.focus = 0;
+        self.chosen.clear();
+        self.model.watch(to == Page::System);
+        match to {
+            Page::Twins => self.model.look_for_twins(),
+            Page::Apps => self.model.look_at_programs(),
+            Page::Startup => self.model.look_at_startup(),
+            Page::Files(_) => self.files = Default::default(),
+            _ => {}
+        }
+        // A long list starts at its top again.
+        self.scrolls.remove(&to.key());
+    }
+
+    pub fn say(&mut self, text: String, act: Option<(&'static str, Act)>) {
+        self.toast = Some(Toast { text, act, since: -1.0 });
+    }
+    pub fn ask(&mut self, s: Sheet) {
+        self.sheet = Some(s);
+    }
+    pub fn act(&mut self, ui: &mut Ui, a: Act) {
+        match a {
+            Act::Clean => {
+                if self.page != Page::Clean {
+                    self.go(ui, Page::Clean);
+                }
+                self.model.clean();
+            }
+            Act::EmptyBin => self.model.empty_bin(),
+            Act::Recycle(v) => self.model.remove(v),
+            Act::Uninstall(c) => {
+                if win::uninstall(&c) {
+                    self.apps_until = ui.now + 240.0;
+                } else {
+                    self.say("Its uninstaller could not be started".into(), None);
+                }
+            }
+            Act::OpenBin => win::open_bin(),
+        }
+    }
+    pub fn follow(&mut self, ui: &mut Ui, d: Do) {
+        match d {
+            Do::Clean => self.go(ui, Page::Clean),
+            Do::Open(s) => self.go(ui, Page::Files(s)),
+            Do::Twins => self.go(ui, Page::Twins),
+            Do::Startup => self.go(ui, Page::Startup),
+            Do::Storage => self.go(ui, Page::Storage),
+            Do::EmptyBin => self.ask(Sheet::Confirm {
+                icon: icons::TRASH,
+                title: "Empty the Recycle Bin?".into(),
+                note: format!("{} will be gone for good.", count(self.model.bin.1, "item")),
+                button: "Empty it",
+                act: Act::EmptyBin,
+            }),
+            Do::AutoClean => {
+                self.model.set_every(Every::Week);
+                self.say("Cleaning by itself once a week".into(), None);
+            }
+        }
+    }
+
+    // ── drawing ──
+
+    pub fn frame(&mut self, ui: &mut Ui, zoomed: bool) {
+        ui.dark = self.dark;
+        if std::mem::take(&mut self.fresh) {
+            ui.intro = ui.now + 0.05;
+        }
+        if self.pictures_of != ui.serial {
+            self.pictures.clear();
+            self.pictures_of = ui.serial;
+        }
+        let (w, h) = (ui.p.width(), ui.p.height());
+        if self.splash_over(ui, w, h, zoomed) {
+            return;
+        }
+        self.keys(ui);
+        let cleaning = self.model.cleaning.is_some();
+        ui.backdrop(id("light", 0), if cleaning { CLEANING } else { self.page.mood() }, cleaning || self.model.busy());
+
+        // Wide windows keep their lines short.
+        let aw = (w - 56.0).min(1420.0);
+        let area = rect((w - aw) / 2.0, STRIP + 4.0, aw, h - STRIP - 28.0);
+        let open = self.sheet.is_some();
+        ui.live = !open;
+        ui.flying = false;
+        if let Some((p, since)) = self.old {
+            let t = if ui.calm { 1.0 } else { (ui.now - since) as f32 / 0.46 };
+            if t < 1.0 {
+                ui.flying = true;
+                ui.animating = true;
+                let gone = (t * 2.4).min(1.0);
+                let (live, intro) = (std::mem::replace(&mut ui.live, false), std::mem::replace(&mut ui.intro, f64::NEG_INFINITY));
+                ui.page = 1 - self.slot;
+                let s = ui.p.state();
+                ui.p.dim(1.0 - gone);
+                ui.p.zoom(1.0 - 0.025 * out(t), w / 2.0, h / 2.0);
+                let page = std::mem::replace(&mut self.page, p);
+                if gone < 1.0 {
+                    self.draw_page(ui, p, area);
+                }
+                self.page = page;
+                ui.p.restore(s);
+                (ui.live, ui.intro) = (live, intro);
+            } else {
+                self.old = None;
+                ui.flights[1 - self.slot].clear();
+            }
+        }
+        ui.page = self.slot;
+        self.draw_page(ui, self.page, area);
+        if let (true, Some((_, since))) = (ui.flying, self.old) {
+            let e = in_out((ui.now - since) as f32 / 0.46);
+            let pairs: Vec<(Rect, Rect, &'static str)> =
+                ui.flights[1 - self.slot].iter().filter_map(|(k, a)| ui.flights[self.slot].get(k).map(|b| (a.0, b.0, b.1))).collect();
+            for (a, b, icon) in pairs {
+                ui.icon_tile_now(icon, a.lerp(b, e));
+            }
+        }
+        self.caption(ui, w, zoomed);
+        self.draw_toast(ui, w, h);
+        ui.live = true;
+        // On the first start the card waits until the mark is gone.
+        if self.splash.is_none() {
+            self.draw_sheet(ui, w, h);
+        }
+        ui.draw_tip();
+        self.splash_leaves(ui, w, h);
+
+        if let Some(since) = self.spread {
+            let t = (ui.now - since) as f32 / 0.72;
+            if t < 1.0 {
+                let (x, y) = self.theme_from.unwrap_or(ui.theme_at);
+                let reach = x.max(w - x).hypot(y.max(h - y));
+                ui.p.kept_around(x, y, reach * in_out(t));
+                ui.animating = true;
+            } else {
+                self.spread = None;
+                self.theme_from = None;
+                ui.p.forget();
+            }
+        }
+    }
+
+    /// The first part of the splash: the broom sweeps and the name appears. Returns true as long as that is all there is.
+    /// Reading the PC starts at the same time, so nothing waits for it; a click or a key ends it at once.
+    fn splash_over(&mut self, ui: &mut Ui, w: f32, h: f32, zoomed: bool) -> bool {
+        if self.splash == Some(0.0) && !ui.calm {
+            // The window is not on the screen yet: a good moment to lay out the text of the first screen, unseen.
+            let (live, intro, s) = (std::mem::replace(&mut ui.live, false), std::mem::replace(&mut ui.intro, f64::NEG_INFINITY), ui.p.state());
+            ui.p.dim(0.0);
+            let aw = (w - 56.0).min(1420.0);
+            self.draw_page(ui, self.page, rect((w - aw) / 2.0, STRIP + 4.0, aw, h - STRIP - 28.0));
+            ui.p.restore(s);
+            (ui.live, ui.intro) = (live, intro);
+        }
+        let Some(was) = self.splash else { return false };
+        if ui.calm {
+            self.splash = None;
+            return false;
+        }
+        ui.animating = true;
+        // Slow first frames, while the graphics card gets going, must not eat up the motion.
+        let t = was + ui.dt.clamp(0.001, 1.0 / 30.0);
+        self.splash = Some(t);
+        if was >= SPLASH {
+            return false;
+        }
+        // The click that ends it early belongs to the splash and presses nothing on the first screen.
+        self.drawn = t.min(SPLASH);
+        if t >= SPLASH || ui.input.down || !ui.input.keys.is_empty() {
+            self.splash = Some(SPLASH);
+            ui.intro = ui.now + 0.06;
+        }
+        ui.backdrop(id("light", 0), OPENING, false);
+        opening(ui, w / 2.0, h / 2.0, self.drawn);
+        self.caption(ui, w, zoomed);
+        true
+    }
+    /// The second part: mark and name step back and fade while the screen comes in underneath.
+    fn splash_leaves(&mut self, ui: &mut Ui, w: f32, h: f32) {
+        let Some(t) = self.splash else { return };
+        let k = (t - SPLASH) / LEAVE;
+        if k >= 1.0 {
+            self.splash = None;
+            return;
+        }
+        let s = ui.p.state();
+        ui.p.dim((1.0 - k) * (1.0 - k));
+        ui.p.zoom(1.0 - 0.06 * k, w / 2.0, h / 2.0);
+        opening(ui, w / 2.0, h / 2.0, self.drawn);
+        ui.p.restore(s);
+    }
+
+    fn keys(&mut self, ui: &mut Ui) {
+        if ui.key(Key::Quit) {
+            self.asks.push(Ask::Quit);
+        }
+        if self.sheet.is_some() {
+            if ui.key(Key::Escape) && self.sheet != Some(Sheet::Welcome) {
+                self.sheet = None;
+            }
+            return;
+        }
+        if ui.key(Key::Theme) {
+            self.asks.push(Ask::Theme);
+        }
+        if ui.key(Key::Settings) {
+            self.go(ui, Page::Settings);
+        }
+        if ui.key(Key::Refresh) {
+            if self.page == Page::Apps {
+                self.model.look_at_programs();
+            } else {
+                self.model.scan(true);
+            }
+        }
+        if ui.key(Key::Escape) {
+            if ui.typing() {
+                ui.focus = 0;
+            } else if !self.chosen.is_empty() {
+                self.chosen.clear();
+            } else if self.model.cleaning.is_none() {
+                self.go_back(ui);
+            }
+        }
+        if ui.key(Key::Back) && self.model.cleaning.is_none() {
+            self.go_back(ui);
+        }
+    }
+
+    fn draw_page(&mut self, ui: &mut Ui, p: Page, a: Rect) {
+        match p {
+            Page::Home => screens::home::draw(self, ui, a),
+            Page::Clean => screens::clean::draw(self, ui, a),
+            Page::Files(s) => screens::files::draw(self, ui, a, s),
+            Page::Twins => screens::files::twins(self, ui, a),
+            Page::Apps => screens::pc::apps(self, ui, a),
+            Page::Startup => screens::pc::startup(self, ui, a),
+            Page::System => screens::pc::system(self, ui, a),
+            Page::Storage => screens::space::storage(self, ui, a),
+            Page::History => screens::space::history(self, ui, a),
+            Page::Settings => screens::settings::draw(self, ui, a),
+        }
+    }
+
+    /// Back button, icon and title of a page. Returns what is left below.
+    pub fn head(&mut self, ui: &mut Ui, a: Rect, p: Page, note: &str) -> Rect {
+        let c = ui.c();
+        ui.enter(0, 14.0, |ui| {
+            if ui.icon_button(id("back", 0), rect(a.x, a.y + 4.0, 44.0, 44.0), icons::BACK, "Back") {
+                self.go_back(ui);
+            }
+        });
+        ui.icon_tile(p.icon(), rect(a.x + 56.0, a.y + 4.0, 44.0, 44.0), p.key());
+        ui.enter(0, 14.0, |ui| {
+            ui.p.label(p.title(), LARGE, rect(a.x + 114.0, a.y + 3.0, a.w * 0.4, 25.0), Align::Left, c.ink);
+            ui.rolling_label(id("head note", 0), note, META, rect(a.x + 114.0, a.y + 28.0, a.w * 0.4, 18.0), Align::Left, c.muted);
+        });
+        rect(a.x, a.y + 68.0, a.w, a.h - 68.0)
+    }
+
+    pub fn scrolled(&mut self, ui: &mut Ui, key: Id, view: Rect, content: f32, draw: impl FnOnce(&mut App, &mut Ui, f32)) {
+        let mut s = self.scrolls.remove(&key).unwrap_or_default();
+        let dy = ui.scroll(key, &mut s, view, content);
+        draw(self, ui, dy);
+        ui.end_scroll(key, &s, view, content);
+        self.scrolls.insert(key, s);
+    }
+
+    fn caption(&mut self, ui: &mut Ui, w: f32, zoomed: bool) {
+        let c = ui.c();
+        let mut x = w;
+        for (i, a) in [Ask::Close, Ask::Maximise, Ask::Minimise].into_iter().enumerate() {
+            x -= if i == 0 { 50.0 } else { 44.0 };
+            let r = rect(x, 4.0, 40.0, 32.0);
+            if a == Ask::Maximise {
+                self.maximise_button = r;
+            }
+            let k = id("caption", i);
+            // Not reachable with Tab: Alt+F4 and Win+arrows do the same.
+            ui.region(k, r, false, false);
+            let hover = ui.spring(k, if ui.over(k) { 1.0 } else { 0.0 }, (1.0, 320.0));
+            let hot = if a == Ask::Close { fade(c.red, hover) } else { fade(c.ink, 0.08 * hover) };
+            ui.p.slab(r, 11.0, hot);
+            let ink = if a == Ask::Close { mix(c.muted, 0xFFFF_FFFF, hover) } else { mix(c.muted, c.ink, hover) };
+            let (cx, cy) = (r.cx(), r.cy());
+            match a {
+                Ask::Close => {
+                    ui.p.line(cx - 4.5, cy - 4.5, cx + 4.5, cy + 4.5, 1.2, ink);
+                    ui.p.line(cx + 4.5, cy - 4.5, cx - 4.5, cy + 4.5, 1.2, ink);
+                }
+                Ask::Maximise => {
+                    if zoomed {
+                        ui.p.slab_edge(rect(cx - 2.5, cy - 5.0, 7.5, 7.5), 2.4, 1.2, ink);
+                        ui.p.slab(rect(cx - 5.0, cy - 2.5, 7.5, 7.5), 2.4, c.base[0]);
+                        ui.p.slab_edge(rect(cx - 5.0, cy - 2.5, 7.5, 7.5), 2.4, 1.2, ink);
+                    } else {
+                        ui.p.slab_edge(rect(cx - 4.5, cy - 4.5, 9.0, 9.0), 2.8, 1.2, ink);
+                    }
+                }
+                _ => ui.p.line(cx - 4.5, cy, cx + 4.5, cy, 1.2, ink),
+            }
+            if ui.clicked(k) {
+                self.asks.push(a);
+            }
+        }
+        x -= 52.0;
+        let r = rect(x, 4.0, 36.0, 32.0);
+        let k = id("theme", 0);
+        let p = ui.press(k, r, 11.0, 0.88);
+        ui.p.slab(r, 11.0, fade(c.ink, 0.08 * p.hover));
+        ui.theme_glyph(k ^ 0x900, r, self.model.settings.theme);
+        ui.hint(&p, ["Light", "Dark", "Like Windows"][self.model.settings.theme]);
+        ui.theme_at = (r.cx(), r.cy());
+        if ui.release(p) {
+            self.asks.push(Ask::Theme);
+        }
+        x -= 40.0;
+        let r = rect(x, 4.0, 36.0, 32.0);
+        let p = ui.press(id("settings", 0), r, 11.0, 0.88);
+        ui.p.slab(r, 11.0, fade(c.ink, 0.08 * p.hover));
+        let s = ui.p.state();
+        ui.p.turn(p.hover * 0.35, r.cx(), r.cy());
+        ui.icon(icons::TUNE, r, 19.0, c.ink);
+        ui.p.restore(s);
+        ui.hint(&p, "Settings");
+        if ui.release(p) {
+            self.go(ui, Page::Settings);
+        }
+    }
+
+    fn draw_toast(&mut self, ui: &mut Ui, w: f32, h: f32) {
+        let now = ui.now;
+        let Some(t) = &mut self.toast else { return };
+        if t.since < 0.0 {
+            t.since = now;
+        }
+        let age = (now - t.since) as f32;
+        const STAY: f32 = 4.2;
+        if age > STAY + 0.35 {
+            self.toast = None;
+            return;
+        }
+        let (e, a) = if ui.calm { (1.0, 1.0) } else { (out(age / 0.5), (age / 0.2).min(1.0) * (1.0 - ((age - STAY) / 0.35).clamp(0.0, 1.0))) };
+        if age < 0.5 || age > STAY {
+            ui.animating = true;
+        } else {
+            ui.wake_in((STAY - age) as f64 + 0.01);
+        }
+        let (text, act) = (t.text.clone(), t.act.clone());
+        let c = ui.c();
+        let tw = ui.p.measure(&text, BODY).0;
+        let bw = act.as_ref().map_or(0.0, |a| ui.small_width(a.0) + 8.0);
+        // Above the bar that appears while files are chosen.
+        let r = rect((w - tw - bw - 44.0) / 2.0, h - 74.0 - if self.chosen.is_empty() { 0.0 } else { 72.0 } + 30.0 * (1.0 - e), tw + bw + 44.0, 46.0);
+        let mut hit = None;
+        ui.faded(a, |ui| {
+            ui.region(id("toast", 0), r, false, false);
+            ui.tile(r, radius::PILL, c.ink, 16.0);
+            ui.p.label(&text, BODY, rect(r.x + 22.0, r.y, tw + 4.0, r.h), Align::Left, c.on_ink);
+            if let Some((label, act)) = act
+                && ui.small_button(id("toast act", 0), r.x + 32.0 + tw, r.cy(), label, true).0
+            {
+                hit = Some(act);
+            }
+        });
+        if let Some(a) = hit {
+            self.toast = None;
+            self.act(ui, a);
+        }
+    }
+
+    fn draw_sheet(&mut self, ui: &mut Ui, w: f32, h: f32) {
+        let open = self.sheet.is_some();
+        if open {
+            self.last_sheet = self.sheet.clone();
+        }
+        let t = ui.spring_from(id("sheet", 0), 0.0, if open { 1.0 } else { 0.0 }, if open { (0.78, 300.0) } else { (1.0, 520.0) });
+        if t < 0.005 && !open {
+            self.last_sheet = None;
+            return;
+        }
+        let Some(sheet) = self.last_sheet.clone() else { return };
+        ui.live = open;
+        let c = ui.c();
+        let a = t.clamp(0.0, 1.0);
+        let all = rect(0.0, 0.0, w, h);
+        ui.p.fill(all, fade(if ui.dark { 0xFF00_0000 } else { c.shade }, 0.34 * a));
+        let veil = id("veil", 0);
+        ui.region(veil, all, false, false);
+        if ui.clicked(veil) && sheet != Sheet::Welcome {
+            self.sheet = None;
+        }
+        let r = all.center(440.0, if sheet == Sheet::Welcome { 512.0 } else { 282.0 });
+        let s = ui.p.state();
+        ui.p.dim(a);
+        ui.p.zoom(0.92 + 0.08 * t, r.cx(), r.cy());
+        ui.region(id("sheet body", 0), r, false, false);
+        ui.tile(r, radius::PANEL, c.sheet(), 30.0);
+        ui.glass(r, radius::PANEL, 1.0);
+        match sheet {
+            Sheet::Welcome => self.welcome(ui, r),
+            Sheet::Confirm { icon, title, note, button, act } => {
+                ui.icon_tile_now(icon, rect(r.cx() - 28.0, r.y + 32.0, 56.0, 56.0));
+                ui.p.label(&title, LARGE, rect(r.x + 24.0, r.y + 104.0, r.w - 48.0, 28.0), Align::Center, c.ink);
+                ui.p.paragraph(&note, BODY, r.x + 44.0, r.y + 138.0, r.w - 88.0, true, c.muted);
+                let bw = (r.w - 60.0) / 2.0;
+                let y = r.bottom() - 72.0;
+                if ui.main_button(id("sheet no", 0), rect(r.x + 24.0, y, bw, 48.0), "Not now", None, true, true) {
+                    self.sheet = None;
+                }
+                if ui.main_button(id("sheet yes", 0), rect(r.x + 36.0 + bw, y, bw, 48.0), button, None, false, true) || open && ui.key(Key::Enter) {
+                    self.sheet = None;
+                    self.act(ui, act);
+                }
+            }
+        }
+        ui.p.restore(s);
+        ui.live = true;
+    }
+
+    fn welcome(&mut self, ui: &mut Ui, r: Rect) {
+        let c = ui.c();
+        ui.mark(id("welcome mark", 0), welcome_mark(r), true);
+        ui.p.label("Room for what matters", LARGE, rect(r.x, r.y + 118.0, r.w, 28.0), Align::Center, c.ink);
+        for (i, (icon, a, b)) in [
+            (icons::SHIELD, "Nothing of yours is touched", "Only leftovers from a fixed list of places"),
+            (icons::TRASH, "Files you remove can come back", "They go to the Recycle Bin first"),
+            (icons::GLOBE, "Everything stays on this PC", "No account, no ads, no internet"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let t = out(ui.reveal(id("welcome", i), 800.0, 140.0 + i as f32 * 90.0).clamp(0.0, 1.0));
+            let y = r.y + 164.0 + i as f32 * 60.0 + 16.0 * (1.0 - t);
+            ui.faded(t, |ui| ui.row_and_icon(rect(r.x + 26.0, y, r.w - 52.0, 52.0), icon, a, b));
+        }
+        let auto = rect(r.x + 24.0, r.y + 354.0, r.w - 48.0, 60.0);
+        let on = self.model.settings.every != Every::Off;
+        let k = id("welcome auto", 0);
+        let p = ui.glass_button(k, auto, radius::ROW, 1.0, 0.985);
+        ui.row_text(auto, 20.0, &Row { title: "Clean by itself once a week", note: "Starts with Windows and waits in the tray", trailing: 46.0, ..Default::default() });
+        ui.switch(k ^ 9, auto.right() - 60.0, auto.cy(), on);
+        if ui.release(p) {
+            self.model.set_every(if on { Every::Off } else { Every::Week });
+            if on {
+                (self.model.settings.startup, self.model.settings.tray) = (false, false);
+                self.model.saved();
+            }
+        }
+        if ui.main_button(id("welcome go", 0), rect(r.x + 24.0, r.bottom() - 74.0, r.w - 48.0, 50.0), "Let's go", Some(icons::SPARKLE), false, true) || self.sheet.is_some() && ui.key(Key::Enter) {
+            self.model.settings.welcomed = true;
+            self.model.settings.save();
+            self.sheet = None;
+        }
+    }
+}

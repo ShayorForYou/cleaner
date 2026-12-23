@@ -1,0 +1,157 @@
+# One branch, main. Tags make releases.
+#
+#   Push or pull request to main   lint, tests, the program and its installer, and a try-out of both. Nothing is published.
+#   Push a tag like 1.2.0          the same, then exactly those files published as a GitHub release.
+#
+# The tag must match the version in Cargo.toml and point at a commit on main. The release text comes from
+# .github/release-notes/<tag>.md, or is generated from the commits when that file does not exist. A tag with a
+# suffix, like 1.2.0-beta1, is published as a pre-release.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["[0-9]*"]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # A newer push to main replaces the older run, but a release is never cut off half way.
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Test and build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check the tag
+        if: github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$TAG" != "$version" ]; then
+            echo "::error::Tag $TAG does not match version \"$version\" in Cargo.toml"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::Tag $TAG is not on main"
+            exit 1
+          fi
+
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy --target "$TARGET"
+          rustup default stable
+
+      - name: Lint
+        run: cargo clippy --locked --target "$TARGET" -- -D warnings -A clippy::too_many_arguments
+
+      - name: Test
+        run: cargo test --locked --target "$TARGET"
+
+      # Panic messages name source files; the remap keeps the home folder of the build machine out of them.
+      - name: Build
+        run: |
+          cargo build --release --locked --target "$TARGET" \
+            --config "target.$TARGET.rustflags=['--remap-path-prefix=$(cygpath -w "$HOME")=~']"
+          mkdir dist
+          cp "target/$TARGET/release/Cleanify.exe" dist/Cleanify-x64.exe
+
+      - name: Installer
+        shell: pwsh
+        run: |
+          $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (-not (Test-Path $nsis)) { choco install nsis -y --no-progress; if ($LASTEXITCODE) { exit 1 } }
+          $version = (Select-String -Path Cargo.toml -Pattern '^version *= *"(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          & $nsis /V2 /INPUTCHARSET UTF8 "/DVERSION=$($version -replace '-.*')" "/DICON=$PWD\assets\app.ico" "/DEXE=$PWD\dist\Cleanify-x64.exe" "/DOUTFILE=$PWD\dist\Cleanify-Setup-x64.exe" installer\Cleanify.nsi
+          if ($LASTEXITCODE) { exit 1 }
+
+      # Opening the program only looks around; it cleans nothing until somebody presses the button.
+      - name: Install, open and uninstall
+        shell: pwsh
+        run: |
+          $home_ = "$env:LOCALAPPDATA\Programs\Cleanify"
+          Start-Process dist\Cleanify-Setup-x64.exe /S -Wait
+          if (-not (Test-Path "$home_\Cleanify.exe")) { throw "nothing was installed" }
+          $app = Start-Process "$home_\Cleanify.exe" -PassThru
+          Start-Sleep 10
+          if ($app.HasExited) { throw "Cleanify ended by itself with code $($app.ExitCode)" }
+          $app.Refresh()
+          if ($app.MainWindowHandle -eq 0) { throw "Cleanify shows no window" }
+          "memory $([math]::Round($app.PrivateMemorySize64 / 1MB)) MB, processor $([math]::Round($app.TotalProcessorTime.TotalSeconds, 1)) s in 10 s"
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $s = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $b = [System.Drawing.Bitmap]::new($s.Width, $s.Height)
+          [System.Drawing.Graphics]::FromImage($b).CopyFromScreen(0, 0, 0, 0, $b.Size)
+          $b.Save("$PWD\screen.png")
+          Start-Process "$home_\Uninstall.exe" /S -Wait
+          foreach ($i in 1..20) { if (Test-Path $home_) { Start-Sleep 1 } }
+          if (Test-Path $home_) { throw "the uninstaller left $home_ behind" }
+          if (-not $app.HasExited) { throw "Cleanify still runs after uninstalling" }
+          if (Test-Path "$env:APPDATA\Cleanify") { throw "the settings are still there" }
+
+      - name: Checksums
+        run: cd dist && sha256sum --text *.exe > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cleanify
+          path: dist
+          if-no-files-found: error
+
+      - name: Keep a picture of the open window
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: screen
+          path: screen.png
+          if-no-files-found: ignore
+
+  release:
+    name: Publish the release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: cleanify
+          path: dist
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          notes=".github/release-notes/$TAG.md"
+          args=(--verify-tag --title "Cleanify $TAG")
+          if [ -f "$notes" ]; then args+=(--notes-file "$notes"); else args+=(--generate-notes); fi
+          case "$TAG" in *-*) args+=(--prerelease) ;; esac
+          gh release create "$TAG" dist/* "${args[@]}"
