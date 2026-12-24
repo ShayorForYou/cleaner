@@ -113,6 +113,7 @@ jobs:
 
       # Opening the program only looks around; it cleans nothing until somebody presses the button.
       - name: Install, open and uninstall
+        timeout-minutes: 5
         shell: pwsh
         run: |
           $home_ = "$env:LOCALAPPDATA\Programs\Cleaner"
@@ -138,7 +139,9 @@ jobs:
           [System.Drawing.Graphics]::FromImage($b).CopyFromScreen(0, 0, 0, 0, $b.Size)
           $b.Save("$PWD\screen.png")
           # An update installs over the running program and opens it again.
-          Start-Process dist\Cleaner-Setup-x64.exe "/S /OPEN /D=$home_" -Wait
+          # -Wait would also wait for the program that it opens.
+          $setup = Start-Process dist\Cleaner-Setup-x64.exe "/S /OPEN /D=$home_" -PassThru
+          if (-not $setup.WaitForExit(60000)) { throw "the update did not finish" }
           Start-Sleep 5
           if (-not $app.HasExited) { throw "the old Cleaner still runs after an update" }
           $app = Get-Process Cleaner
