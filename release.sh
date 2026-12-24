@@ -5,7 +5,7 @@
 #   SHA256SUMS.txt
 #
 # Needs cargo-xwin and makensis (brew install makensis). The version comes from Cargo.toml.
-# To sign both, set CLEANER_SIGNING_DIR to a folder with codesign.pfx and pfx-password.txt (needs osslsigncode).
+# To sign them, set what sign.sh asks for, or CLEANER_SIGNING_DIR to a folder with codesign.pfx and pfx-password.txt.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -18,13 +18,17 @@ export LC_ALL=en_US.UTF-8 # makensis rejects a UTF-8 script under the "C" locale
 VERSION="$(sed -n 's/^version *= *"\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -1)"
 echo "Cleaner $VERSION"
 
-sign() { # sign <file>
-  [[ -n "$SIGN_DIR" ]] || return 0
-  osslsigncode sign -pkcs12 "$SIGN_DIR/codesign.pfx" -readpass "$SIGN_DIR/pfx-password.txt" \
-    -n "Cleaner" -h sha256 -ts http://timestamp.digicert.com -in "$1" -out "$1.signed" >/dev/null
-  mv -f "$1.signed" "$1"
-  echo "  signed $(basename "$1")"
-}
+if [[ -n "$SIGN_DIR" ]]; then
+  export CLEANER_SIGN_TYPE=PKCS12 CLEANER_SIGN_KEYSTORE="$SIGN_DIR/codesign.pfx"
+  CLEANER_SIGN_STOREPASS="$(cat "$SIGN_DIR/pfx-password.txt")"
+  export CLEANER_SIGN_STOREPASS
+fi
+NSIS=()
+if [[ -n "${CLEANER_SIGN_TYPE:-}" ]]; then
+  NSIS=(-DBASH="$BASH" -DSIGN="$ROOT/sign.sh") # the uninstaller is made inside the installer
+else
+  echo "  not signing: CLEANER_SIGN_TYPE is not set, see sign.sh"
+fi
 
 echo "• building"
 cd "$ROOT"
@@ -35,12 +39,12 @@ cargo xwin build --release --locked --target "$TARGET" \
 mkdir -p "$DIST"
 echo "• portable exe"
 cp "target/$TARGET/release/Cleaner.exe" "$DIST/Cleaner-x64.exe"
-sign "$DIST/Cleaner-x64.exe"
+"$ROOT/sign.sh" "$DIST/Cleaner-x64.exe"
 
 echo "• installer"
-makensis -V2 -DVERSION="$VERSION" -DICON="$ROOT/assets/app.ico" -DEXE="$DIST/Cleaner-x64.exe" \
+makensis -V2 ${NSIS[@]+"${NSIS[@]}"} -DVERSION="$VERSION" -DICON="$ROOT/assets/app.ico" -DEXE="$DIST/Cleaner-x64.exe" \
   -DOUTFILE="$DIST/Cleaner-Setup-x64.exe" installer/Cleaner.nsi
-sign "$DIST/Cleaner-Setup-x64.exe"
+"$ROOT/sign.sh" "$DIST/Cleaner-Setup-x64.exe"
 
 cd "$DIST"
 shasum -a 256 Cleaner-x64.exe Cleaner-Setup-x64.exe > SHA256SUMS.txt

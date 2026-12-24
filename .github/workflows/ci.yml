@@ -77,14 +77,39 @@ jobs:
           mkdir dist
           cp "target/$TARGET/release/Cleaner.exe" dist/Cleaner-x64.exe
 
-      - name: Installer
-        shell: pwsh
+      # Releases, and runs started by hand, are signed once the repository has the settings that sign.sh names.
+      # They are given to these two steps only, never to code from elsewhere that runs during a build.
+      - name: Sign the program
+        env: &signing
+          CLEANER_SIGN_TYPE: ${{ (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && vars.CLEANER_SIGN_TYPE || '' }}
+          CLEANER_SIGN_KEYSTORE: ${{ vars.CLEANER_SIGN_KEYSTORE }}
+          CLEANER_SIGN_ALIAS: ${{ vars.CLEANER_SIGN_ALIAS }}
+          CLEANER_SIGN_STOREPASS: ${{ secrets.CLEANER_SIGN_STOREPASS }}
+          CLEANER_SIGN_KEYPASS: ${{ secrets.CLEANER_SIGN_KEYPASS }}
         run: |
-          $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
-          if (-not (Test-Path $nsis)) { choco install nsis -y --no-progress; if ($LASTEXITCODE) { exit 1 } }
-          $version = (Select-String -Path Cargo.toml -Pattern '^version *= *"(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-          & $nsis /V2 /INPUTCHARSET UTF8 "/DVERSION=$($version -replace '-.*')" "/DICON=$PWD\assets\app.ico" "/DEXE=$PWD\dist\Cleaner-x64.exe" "/DOUTFILE=$PWD\dist\Cleaner-Setup-x64.exe" installer\Cleaner.nsi
-          if ($LASTEXITCODE) { exit 1 }
+          if [ -n "$CLEANER_SIGN_TYPE" ]; then
+            echo "SIGNED=1" >> "$GITHUB_ENV"
+          elif [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "::warning::This release is not signed, so Windows will warn about it. See sign.sh."
+          fi
+          ./sign.sh dist/Cleaner-x64.exe
+
+      - name: Installer
+        env: *signing
+        run: |
+          nsis="/c/Program Files (x86)/NSIS/makensis.exe"
+          [ -f "$nsis" ] || choco install nsis -y --no-progress
+          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
+          here=$(cygpath -w "$PWD")
+          sign=()
+          # The uninstaller is made inside the installer and has to be signed there.
+          if [ -n "$CLEANER_SIGN_TYPE" ]; then
+            bash=$(cygpath -w "$BASH")
+            sign=("-DBASH=${bash%.exe}.exe" "-DSIGN=$(cygpath -m "$PWD")/sign.sh")
+          fi
+          "$nsis" -V2 -INPUTCHARSET UTF8 "${sign[@]}" "-DVERSION=${version%%-*}" "-DICON=$here\\assets\\app.ico" \
+            "-DEXE=$here\\dist\\Cleaner-x64.exe" "-DOUTFILE=$here\\dist\\Cleaner-Setup-x64.exe" installer/Cleaner.nsi
+          ./sign.sh dist/Cleaner-Setup-x64.exe
 
       # Opening the program only looks around; it cleans nothing until somebody presses the button.
       - name: Install, open and uninstall
@@ -93,6 +118,14 @@ jobs:
           $home_ = "$env:LOCALAPPDATA\Programs\Cleaner"
           Start-Process dist\Cleaner-Setup-x64.exe /S -Wait
           if (-not (Test-Path "$home_\Cleaner.exe")) { throw "nothing was installed" }
+          if ($env:SIGNED) {
+            foreach ($f in "dist\Cleaner-x64.exe", "dist\Cleaner-Setup-x64.exe", "$home_\Cleaner.exe", "$home_\Uninstall.exe") {
+              $sig = Get-AuthenticodeSignature $f
+              if ($sig.Status -ne "Valid") { throw "the signature of $f is $($sig.Status): $($sig.StatusMessage)" }
+              if (-not $sig.TimeStamperCertificate) { throw "the signature of $f has no time" }
+              "$f is signed by $($sig.SignerCertificate.Subject)"
+            }
+          }
           $app = Start-Process "$home_\Cleaner.exe" -PassThru
           Start-Sleep 10
           if ($app.HasExited) { throw "Cleaner ended by itself with code $($app.ExitCode)" }

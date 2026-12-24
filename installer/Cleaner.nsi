@@ -30,6 +30,11 @@ ManifestSupportedOS Win10
   !define ICON "${__FILEDIR__}/../assets/app.ico"
 !endif
 
+; The uninstaller is made here and packed at once, so this is the only moment to sign it.
+!ifdef SIGN
+  !uninstfinalize '"${BASH}" "${SIGN}" "%1"' = 0
+!endif
+
 !define APP        "Cleaner"
 !define EXE_NAME   "Cleaner.exe"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Cleaner"
