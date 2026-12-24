@@ -277,6 +277,18 @@ impl Ui {
     pub fn reveal(&mut self, id: Id, ms: f32, delay: f32) -> f32 {
         self.tween_from(id, 0.0, 1.0, ms, delay, linear)
     }
+    /// Follows a value without asking for the full frame rate: for progress that runs beside other things.
+    pub fn follow(&mut self, id: Id, target: f32) -> f32 {
+        let mut a = self.anim(id, target);
+        if a.seen != self.frame {
+            a.at = if self.calm || (target - a.at).abs() < 0.0005 { target } else { a.at + (target - a.at) * (1.0 - (-self.dt * 9.0).exp()) };
+            a.to = target;
+            self.ambient |= a.at != target;
+            a.seen = self.frame;
+            self.anims.insert(id, a);
+        }
+        a.at
+    }
     /// Seconds since the id was first seen, while frames are drawn. Keeps drawing.
     pub fn clock(&mut self, id: Id) -> f32 {
         let mut a = self.anim(id, 0.0);

@@ -3,7 +3,8 @@
 use std::collections::HashSet;
 
 use crate::app::{Act, App, Page, Sheet, shelf_icon};
-use crate::engine::index::{Kind, Shelf};
+use crate::engine::index::{Kind as Type, Shelf};
+use crate::engine::tasks::Kind;
 use crate::engine::{calendar, files, win};
 use crate::gfx::*;
 use crate::ui::kit::*;
@@ -15,20 +16,20 @@ pub struct State {
     pub field: Field,
     sort: usize,
     /// The list as shown, and what it was made from.
-    list: Vec<u32>,
+    pub list: Vec<u32>,
     sum: u64,
     made: Option<(i64, usize, String, usize)>,
 }
 
-fn kind_icon(k: Kind) -> &'static str {
+pub fn kind_icon(k: Type) -> &'static str {
     shelf_icon(match k {
-        Kind::Image => Shelf::Images,
-        Kind::Video => Shelf::Videos,
-        Kind::Audio => Shelf::Audio,
-        Kind::Document => Shelf::Documents,
-        Kind::Archive => Shelf::Archives,
-        Kind::Installer => Shelf::Installers,
-        Kind::Other => Shelf::All,
+        Type::Image => Shelf::Images,
+        Type::Video => Shelf::Videos,
+        Type::Audio => Shelf::Audio,
+        Type::Document => Shelf::Documents,
+        Type::Archive => Shelf::Archives,
+        Type::Installer => Shelf::Installers,
+        Type::Other => Shelf::All,
     })
 }
 
@@ -88,7 +89,7 @@ impl App {
         }
         let c = ui.c();
         let sum: u64 = self.model.index.as_ref().map_or(0, |x| self.chosen.iter().map(|i| x.files[*i as usize].size).sum());
-        let r = rect(a.cx() - 250.0, a.bottom() - 62.0 + (1.0 - t) * 100.0, 500.0, 64.0);
+        let r = rect(a.cx() - (a.w / 2.0).min(250.0), a.bottom() - 62.0 + (1.0 - t) * 100.0, a.w.min(500.0), 64.0);
         ui.region(id("choice body", 0), r, false, false);
         ui.tile(r, radius::CARD, c.sheet(), 20.0);
         ui.glass(r, radius::CARD, 1.2);
@@ -110,11 +111,12 @@ pub fn draw(app: &mut App, ui: &mut Ui, a: Rect, shelf: Shelf) {
     let note = if ready { format!("{}  ·  {}", count(n, "file"), size(app.files.sum)) } else { "Looking".into() };
     let page = Page::Files(shelf);
     let b = app.head(ui, a, page, &note);
+    let (q, b) = App::controls(a, b, 544.0);
     ui.enter(1, 14.0, |ui| {
         let mut f = std::mem::take(&mut app.files.field);
-        ui.search(id("files find", 0), rect(a.right() - 300.0, a.y + 4.0, 300.0, 44.0), &mut f, &["Search by name", "Search by folder"]);
+        ui.search(id("files find", 0), rect(q.x + 244.0, q.y, q.w - 244.0, 44.0), &mut f, &["Search by name", "Search by folder"]);
         app.files.field = f;
-        if let Some(s) = ui.segmented(id("files sort", 0), rect(a.right() - 544.0, a.y + 4.0, 230.0, 44.0), &["Size", "Oldest", "Name"], app.files.sort) {
+        if let Some(s) = ui.segmented(id("files sort", 0), rect(q.x, q.y, 230.0, 44.0), &["Size", "Oldest", "Name"], app.files.sort) {
             app.files.sort = s;
         }
     });
@@ -131,7 +133,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, a: Rect, shelf: Shelf) {
         return;
     }
     if !ui.typing() && ui.key(Key::All) {
-        app.chosen = app.files.list.iter().copied().collect();
+        app.chosen = app.files.list.iter().copied().filter(|i| !app.model.leaving.contains(i)).collect();
     }
     let step = ROW + GAP;
     let content = n as f32 * step + 84.0;
@@ -147,11 +149,13 @@ pub fn draw(app: &mut App, ui: &mut Ui, a: Rect, shelf: Shelf) {
             let y = view.y + dy + i as f32 * step;
             let r = rect(b.x, y, b.w, ROW);
             let edge = ui.edge(y, step, view);
+            // On its way to the bin already.
+            let leaving = app.model.leaving.contains(&fid);
             ui.enter(1 + i - first, 26.0, |ui| {
-                ui.faded(edge, |ui| {
+                ui.faded(if leaving { edge * 0.45 } else { edge }, |ui| {
                     let k = id("file", fid as usize);
                     let note = format!("{}  ·  {}", short(x.folder(f)), calendar::ago(f.modified(), now, offset));
-                    let p = ui.row(k, r, &Row { icon: kind_icon(f.kind), title: x.name(f), note: &note, value: &size(f.size), trailing: 40.0, ..Default::default() });
+                    let p = ui.row(k, r, &Row { icon: kind_icon(f.kind), title: x.name(f), note: &note, value: &if leaving { "On its way".to_string() } else { size(f.size) }, trailing: 40.0, before: 84.0, ..Default::default() });
                     let on = app.chosen.contains(&fid);
                     ui.check(k ^ 7, r.right() - 34.0, r.cy(), on);
                     let hover = p.hover;
@@ -159,9 +163,11 @@ pub fn draw(app: &mut App, ui: &mut Ui, a: Rect, shelf: Shelf) {
                         win::open(&x.path(f));
                     }
                     let hit = ui.release(p);
-                    if peek(ui, k ^ 8, r.right() - 176.0, r.cy(), hover) {
+                    if peek(ui, k ^ 10, r.right() - 182.0, r.cy(), hover, true) {
+                        app.look_at_file(ui, fid);
+                    } else if peek(ui, k ^ 8, r.right() - 218.0, r.cy(), hover, false) {
                         win::reveal(&x.path(f));
-                    } else if hit && !app.chosen.remove(&fid) {
+                    } else if hit && !leaving && !app.chosen.remove(&fid) {
                         app.chosen.insert(fid);
                     }
                 });
@@ -171,20 +177,20 @@ pub fn draw(app: &mut App, ui: &mut Ui, a: Rect, shelf: Shelf) {
     app.choice_bar(ui, a);
 }
 
-/// A small button that appears in a row while the pointer is over it.
-fn peek(ui: &mut Ui, k: Id, x: f32, cy: f32, hover: f32) -> bool {
+/// A small button in a row. The one for a preview is always there, the one for Explorer while the pointer is over the row.
+pub fn peek(ui: &mut Ui, k: Id, x: f32, cy: f32, hover: f32, preview: bool) -> bool {
     let t = ui.tween(k ^ 1, if hover > 0.3 || ui.over(k) || ui.ring && ui.focus == k { 1.0 } else { 0.0 }, 160.0, out);
-    if t <= 0.0 {
+    if t <= 0.0 && !preview {
         return false;
     }
     let mut hit = false;
-    ui.faded(t, |ui| {
+    ui.faded(if preview { 0.6 + 0.4 * t } else { t }, |ui| {
         let r = rect(x, cy - 16.0, 32.0, 32.0);
         let p = ui.press(k, r, 11.0, 0.88);
         let c = ui.c();
-        ui.p.slab(r, 11.0, mix(c.hair, fade(c.ink, 0.14), p.hover));
-        ui.icon(icons::FOLDER, r, 16.0, c.ink);
-        ui.hint(&p, "Show in Explorer");
+        ui.p.slab(r, 11.0, fade(mix(c.hair, fade(c.ink, 0.14), p.hover), t));
+        ui.icon(if preview { icons::EYE } else { icons::FOLDER }, r, 16.0, c.ink);
+        ui.hint(&p, if preview { "Preview" } else { "Open its folder" });
         hit = ui.release(p);
     });
     hit
@@ -196,10 +202,10 @@ const TOP: f32 = 56.0;
 pub fn twins(app: &mut App, ui: &mut Ui, a: Rect) {
     app.model.look_for_twins(); // when the index came in after the page was opened
     let sets = app.model.twins.clone();
-    let spare: u64 = sets.iter().flatten().map(|s| s.spare()).sum();
+    let spare: u64 = sets.iter().flat_map(|s| s.iter()).map(|s| s.spare()).sum();
     let note = match &sets {
         Some(s) => format!("{}  ·  {} in copies", count(s.len(), "set"), size(spare)),
-        None => "Comparing".into(),
+        None => app.model.tasks.of(Kind::Twins).and_then(|t| t.part()).map_or("Comparing".into(), |p| format!("Comparing  ·  {:.0}%", p * 100.0)),
     };
     let b = app.head(ui, a, Page::Twins, &note);
     let view = rect(b.x - 8.0, b.y, b.w + 16.0, b.h + 20.0);
@@ -207,13 +213,14 @@ pub fn twins(app: &mut App, ui: &mut Ui, a: Rect) {
         for i in 0..7 {
             ui.placeholder(rect(b.x, b.y + i as f32 * (ROW + GAP), b.w, ROW), i);
         }
+        ui.wake_in(0.25);
         return;
     };
     if sets.is_empty() {
         ui.empty(view, icons::TWINS, "No duplicates", "No two larger files have the same content.");
         return;
     }
-    let copies: HashSet<u32> = sets.iter().flat_map(|s| s.files[1..].iter().copied()).collect();
+    let copies: HashSet<u32> = sets.iter().flat_map(|s| s.files[1..].iter().copied()).filter(|f| !app.model.leaving.contains(f)).collect();
     ui.enter(1, 14.0, |ui| {
         let all = copies == app.chosen;
         let text = if all { "Choose none" } else { "Choose all copies" };
@@ -228,7 +235,7 @@ pub fn twins(app: &mut App, ui: &mut Ui, a: Rect) {
         let Some(x) = app.model.index.clone() else { return };
         let mut y = view.y + dy;
         let mut shown = 0;
-        for s in &sets {
+        for s in sets.iter() {
             let h = tall(s.files.len());
             if y + h > view.y && y < view.bottom() {
                 shown += 1;
@@ -253,12 +260,14 @@ fn set(app: &mut App, ui: &mut Ui, x: &crate::engine::index::Index, s: &crate::e
         let k = id("twin", *fid as usize);
         let p = ui.press(k, q.inset(2.0), 14.0, 0.99);
         ui.p.slab(q.inset(2.0), 14.0, fade(c.ink, 0.045 * p.hover));
-        let on = app.chosen.contains(fid);
+        // Files that are on their way to the bin already count as chosen, and stay so.
+        let leaving = app.model.leaving.contains(fid);
+        let on = leaving || app.chosen.contains(fid);
         let gone = ui.tween(k ^ 3, if on { 1.0 } else { 0.0 }, 220.0, out);
         ui.p.label(x.name(f), BODY, rect(q.x + 12.0, q.y + 6.0, q.w - 190.0, 20.0), Align::Left, mix(c.ink, c.faint, gone));
         ui.p.label(&format!("{}  ·  {}", short(x.folder(f)), calendar::ago(f.modified(), now, offset)), META, rect(q.x + 12.0, q.y + 26.0, q.w - 190.0, 18.0), Align::Left, c.muted);
         // Where only one is left unticked, that is the one that stays, and it cannot be ticked as well.
-        let last = !on && s.files.iter().filter(|f| !app.chosen.contains(f)).count() == 1;
+        let last = !on && s.files.iter().filter(|f| !app.chosen.contains(f) && !app.model.leaving.contains(f)).count() == 1;
         let stay = ui.tween(k ^ 4, if last { 1.0 } else { 0.0 }, 260.0, out);
         if stay > 0.0 {
             ui.faded(stay, |ui| {
@@ -268,9 +277,11 @@ fn set(app: &mut App, ui: &mut Ui, x: &crate::engine::index::Index, s: &crate::e
         ui.faded(1.0 - stay, |ui| ui.check(k ^ 7, q.right() - 26.0, q.cy(), on));
         let hover = p.hover;
         let hit = ui.release(p);
-        if peek(ui, k ^ 8, q.right() - 122.0, q.cy(), hover) {
+        if peek(ui, k ^ 10, q.right() - 122.0, q.cy(), hover, true) {
+            app.look_at_file(ui, *fid);
+        } else if peek(ui, k ^ 8, q.right() - 158.0, q.cy(), hover, false) {
             win::reveal(&x.path(f));
-        } else if hit && !last && !app.chosen.remove(fid) {
+        } else if hit && !last && !leaving && !app.chosen.remove(fid) {
             app.chosen.insert(*fid);
         }
     }

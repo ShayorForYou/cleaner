@@ -95,6 +95,8 @@ pub enum Act {
     Recycle(Vec<u32>),
     Uninstall(String),
     OpenBin,
+    /// End the program although it is still at work.
+    Quit,
 }
 
 #[derive(Clone, PartialEq)]
@@ -167,6 +169,12 @@ pub struct App {
     /// Kept while the sheet closes.
     last_sheet: Option<Sheet>,
     toast: Option<Toast>,
+    pub ribbon: screens::ribbon::State,
+    pub preview: Option<screens::preview::Preview>,
+    /// The person knows that work is stopped by quitting.
+    leave: bool,
+    /// The window is on the screen and not in the tray.
+    shown: bool,
     dark: bool,
     spread: Option<f64>,
     /// Where the new theme spreads from, when not from its button.
@@ -201,7 +209,7 @@ impl App {
         let model = Model::new();
         let mut a = App {
             asks: vec![], maximise_button: Rect::default(), notice: None, page: Page::Home, back: vec![], old: None, slot: 0,
-            sheet: (!model.settings.welcomed).then_some(Sheet::Welcome), last_sheet: None, toast: None, dark: false, spread: None, theme_from: None, fresh: true, splash: Some(0.0), drawn: 0.0,
+            sheet: (!model.settings.welcomed).then_some(Sheet::Welcome), last_sheet: None, toast: None, ribbon: Default::default(), preview: None, leave: false, shown: false, dark: false, spread: None, theme_from: None, fresh: true, splash: Some(0.0), drawn: 0.0,
             scrolls: HashMap::new(), leaving: None, unfolded: HashSet::new(), files: Default::default(), chosen: HashSet::new(), apps_field: Field::default(),
             apps_sort: 0, apps_until: 0.0, apps_next: 0.0, range: 0, at: 6, sums: HashMap::new(), pictures: HashMap::new(), pictures_of: 0, loads: vec![], model,
         };
@@ -229,9 +237,15 @@ impl App {
     }
     pub fn opened(&mut self) {
         self.fresh = true;
+        self.shown = true;
         self.model.scan(false);
     }
     pub fn hidden(&mut self) {
+        self.shown = false;
+        self.model.front = None;
+        self.model.done = None;
+        self.ribbon = Default::default();
+        self.preview = None;
         self.pictures = HashMap::new();
         self.sums = HashMap::new();
         self.files = Default::default();
@@ -252,7 +266,7 @@ impl App {
     }
     pub fn receive(&mut self) {
         let had = (self.model.index.as_ref().map(|x| x.at), self.model.load.as_ref().map(|l| l.cpu));
-        if let Some(d) = self.model.receive() {
+        for d in self.model.receive() {
             self.finished(d);
         }
         if let Some(l) = &self.model.load
@@ -265,12 +279,18 @@ impl App {
         if self.model.index.as_ref().map(|x| x.at) != had.0 {
             // Numbers of files mean something else in a new index.
             self.chosen.clear();
+            if matches!(self.sheet, Some(Sheet::Confirm { act: Act::Recycle(_), .. })) {
+                self.sheet = None;
+                self.say("The list was renewed, so please choose again".into(), None);
+            }
+            if let Some(p) = &mut self.preview {
+                p.file = None;
+            }
         }
         for s in std::mem::take(&mut self.model.said) {
             match s {
                 Said::Text(t) => self.say(t, None),
                 Said::Binned(n, b) => {
-                    self.chosen.clear();
                     self.say(format!("{} in the Recycle Bin  ·  {}", count(n, "file"), size(b)), Some(("Open", Act::OpenBin)));
                 }
             }
@@ -287,13 +307,15 @@ impl App {
     fn finished(&mut self, d: Done) {
         if d.bytes == 0 {
             if !d.auto {
-                self.say("Nothing to clean".into(), None);
+                self.ribbon.end("Nothing was removed".into());
                 self.notice = Some(("All clean".into(), "There was nothing to remove.".into()));
             }
             return;
         }
-        self.say(format!("{} freed", size(d.bytes)), None);
-        if self.model.settings.tell || !d.auto {
+        let more = if d.refused { "  ·  Windows' part skipped" } else { "" };
+        self.ribbon.end(format!("{} freed{more}", size(d.bytes)));
+        // With the window open the ribbon says it already.
+        if !self.shown && (self.model.settings.tell || !d.auto) {
             self.notice = Some((format!("{} freed", size(d.bytes)), format!("{} removed. Nothing of yours was touched.", count(d.files, "file"))));
         }
     }
@@ -303,11 +325,22 @@ impl App {
     pub fn clean_quietly(&mut self, asked: bool) {
         self.model.clean_quietly(asked);
     }
-    pub fn may_quit(&self) -> bool {
-        true
+    /// Asks first when that would stop something half way.
+    pub fn may_quit(&mut self) -> bool {
+        if self.leave || !self.model.tasks.removing() {
+            return true;
+        }
+        self.ask(Sheet::Confirm {
+            icon: icons::SPARKLE,
+            title: "Stop and close?".into(),
+            note: "Cleaner is still at work. What is not done yet stays as it is.".into(),
+            button: "Close",
+            act: Act::Quit,
+        });
+        false
     }
     pub fn quit(&mut self) {
-        self.model.stop_cleaning();
+        self.model.stop_all();
         self.model.settings.save();
     }
     pub fn system_theme_changed(&mut self) -> bool {
@@ -339,14 +372,18 @@ impl App {
         self.turn_to(ui, to);
     }
     pub fn go_back(&mut self, ui: &mut Ui) {
-        if self.page == Page::Clean && self.model.done.take().is_some() {
-            self.model.scan(false);
-        }
         if let Some(p) = self.back.pop() {
             self.turn_to(ui, p);
         }
     }
     fn turn_to(&mut self, ui: &mut Ui, to: Page) {
+        if self.page == Page::Clean {
+            // A clean that is still going on moves into the ribbon.
+            self.model.front = None;
+            self.model.done = None;
+        }
+        self.ribbon.open = false;
+        self.close_preview();
         self.old = Some((self.page, ui.now));
         self.page = to;
         self.slot = 1 - self.slot;
@@ -374,14 +411,14 @@ impl App {
     }
     pub fn act(&mut self, ui: &mut Ui, a: Act) {
         match a {
-            Act::Clean => {
-                if self.page != Page::Clean {
-                    self.go(ui, Page::Clean);
-                }
-                self.model.clean();
-            }
+            Act::Clean => self.clean(ui),
             Act::EmptyBin => self.model.empty_bin(),
-            Act::Recycle(v) => self.model.remove(v),
+            Act::Recycle(v) => {
+                // From here on they are the ribbon's; new ticks are for the next round.
+                self.chosen.clear();
+                self.close_preview();
+                self.model.remove(v);
+            }
             Act::Uninstall(c) => {
                 if win::uninstall(&c) {
                     self.apps_until = ui.now + 240.0;
@@ -390,7 +427,25 @@ impl App {
                 }
             }
             Act::OpenBin => win::open_bin(),
+            Act::Quit => {
+                self.leave = true;
+                self.asks.push(Ask::Quit);
+            }
         }
+    }
+    /// Cleans what is ticked: in front of everything if it can begin now, otherwise in line behind the others.
+    pub fn clean(&mut self, ui: &mut Ui) {
+        let Some(id) = self.model.clean() else { return };
+        if self.model.tasks.get(id).is_some_and(|t| t.runs()) {
+            self.watch_task(ui, id);
+        }
+    }
+    /// Brings a clean back from the ribbon.
+    pub fn watch_task(&mut self, ui: &mut Ui, id: u64) {
+        self.go(ui, Page::Clean);
+        self.model.done = None;
+        self.model.front = Some(id);
+        self.ribbon.open = false;
     }
     pub fn follow(&mut self, ui: &mut Ui, d: Do) {
         match d {
@@ -422,6 +477,9 @@ impl App {
         }
         if self.pictures_of != ui.serial {
             self.pictures.clear();
+            if let Some(p) = &mut self.preview {
+                p.forget_picture();
+            }
             self.pictures_of = ui.serial;
         }
         let (w, h) = (ui.p.width(), ui.p.height());
@@ -429,14 +487,16 @@ impl App {
             return;
         }
         self.keys(ui);
-        let cleaning = self.model.cleaning.is_some();
-        ui.backdrop(id("light", 0), if cleaning { CLEANING } else { self.page.mood() }, cleaning || self.model.busy());
+        let cleaning = self.model.front.is_some();
+        // The light breathes only with what is on the screen. Work in the background has the ribbon and costs no frames here.
+        ui.backdrop(id("light", 0), if cleaning { CLEANING } else { self.page.mood() }, cleaning || self.page == Page::Home && self.model.busy());
+        win::taskbar(self.model.tasks.all().iter().find(|t| t.kind.removes() && t.runs()).and_then(|t| t.part()));
 
         // Wide windows keep their lines short.
         let aw = (w - 56.0).min(1420.0);
         let area = rect((w - aw) / 2.0, STRIP + 4.0, aw, h - STRIP - 28.0);
         let open = self.sheet.is_some();
-        ui.live = !open;
+        ui.live = !open && !self.preview_open();
         ui.flying = false;
         if let Some((p, since)) = self.old {
             let t = if ui.calm { 1.0 } else { (ui.now - since) as f32 / 0.46 };
@@ -473,6 +533,9 @@ impl App {
         }
         self.caption(ui, w, zoomed);
         self.draw_toast(ui, w, h);
+        screens::ribbon::draw(self, ui, w);
+        ui.live = !open;
+        self.draw_preview(ui, w, h);
         ui.live = true;
         // On the first start the card waits until the mark is gone.
         if self.splash.is_none() {
@@ -559,6 +622,9 @@ impl App {
         if ui.key(Key::Theme) {
             self.asks.push(Ask::Theme);
         }
+        if self.preview_open() {
+            return self.preview_keys(ui);
+        }
         if ui.key(Key::Settings) {
             self.go(ui, Page::Settings);
         }
@@ -570,15 +636,17 @@ impl App {
             }
         }
         if ui.key(Key::Escape) {
-            if ui.typing() {
+            if self.ribbon.open {
+                self.ribbon.open = false;
+            } else if ui.typing() {
                 ui.focus = 0;
             } else if !self.chosen.is_empty() {
                 self.chosen.clear();
-            } else if self.model.cleaning.is_none() {
+            } else {
                 self.go_back(ui);
             }
         }
-        if ui.key(Key::Back) && self.model.cleaning.is_none() {
+        if ui.key(Key::Back) {
             self.go_back(ui);
         }
     }
@@ -612,6 +680,17 @@ impl App {
             ui.rolling_label(id("head note", 0), note, META, rect(a.x + 114.0, a.y + 28.0, a.w * 0.4, 18.0), Align::Left, c.muted);
         });
         rect(a.x, a.y + 68.0, a.w, a.h - 68.0)
+    }
+
+    /// Room for controls of this width beside the title of a page, or in a row of their own when the window is narrow.
+    /// Returns their place and what is left below.
+    pub fn controls(a: Rect, below: Rect, wide: f32) -> (Rect, Rect) {
+        if a.w >= wide + 340.0 {
+            (rect(a.right() - wide, a.y + 4.0, wide, 44.0), below)
+        } else {
+            let w = wide.min(a.w);
+            (rect(a.x + a.w - w, below.y - 4.0, w, 44.0), rect(below.x, below.y + 56.0, below.w, below.h - 56.0))
+        }
     }
 
     pub fn scrolled(&mut self, ui: &mut Ui, key: Id, view: Rect, content: f32, draw: impl FnOnce(&mut App, &mut Ui, f32)) {

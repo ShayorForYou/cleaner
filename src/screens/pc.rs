@@ -37,11 +37,12 @@ pub fn apps(app: &mut App, ui: &mut Ui, a: Rect) {
     let all = app.model.programs.clone();
     let note = all.as_ref().map_or("Looking".into(), |p| format!("{}  ·  {}", count(p.len(), "app"), size(p.iter().map(|p| p.size).sum())));
     let b = app.head(ui, a, Page::Apps, &note);
+    let (q, b) = App::controls(a, b, 544.0);
     ui.enter(1, 14.0, |ui| {
         let mut f = std::mem::take(&mut app.apps_field);
-        ui.search(id("apps find", 0), rect(a.right() - 300.0, a.y + 4.0, 300.0, 44.0), &mut f, &["Search apps", "Search by maker"]);
+        ui.search(id("apps find", 0), rect(q.x + 244.0, q.y, q.w - 244.0, 44.0), &mut f, &["Search apps", "Search by maker"]);
         app.apps_field = f;
-        if let Some(s) = ui.segmented(id("apps sort", 0), rect(a.right() - 544.0, a.y + 4.0, 230.0, 44.0), &["Name", "Size", "Newest"], app.apps_sort) {
+        if let Some(s) = ui.segmented(id("apps sort", 0), rect(q.x, q.y, 230.0, 44.0), &["Name", "Size", "Newest"], app.apps_sort) {
             app.apps_sort = s;
         }
     });
@@ -162,44 +163,63 @@ fn gauge(ui: &mut Ui, k: Id, cx: f32, cy: f32, v: f32, title: &str, note: &str) 
     ui.p.label(note, META, rect(cx - 100.0, cy + 69.0, 200.0, 18.0), Align::Center, c.muted);
 }
 
+/// Processor and memory right now, and the last minute.
+fn right_now(app: &App, ui: &mut Ui, l: &crate::engine::Load, g: Rect) {
+    let c = ui.c();
+    ui.panel(g, "Right now");
+    let half = (g.w * 0.23).min(150.0);
+    gauge(ui, id("cpu", 0), g.cx() - half, g.y + 108.0, l.cpu, "Processor", "all cores together");
+    gauge(ui, id("memory", 0), g.cx() + half, g.y + 108.0, l.memory as f32 / l.total.max(1) as f32, "Memory", &format!("{} of {}", size(l.memory), size(l.total)));
+    // The last minute of the processor.
+    let line = rect(g.x + 26.0, g.y + 232.0, g.w - 52.0, 84.0);
+    let n = 48;
+    for i in 0..n {
+        let v = (app.loads.len() + i).checked_sub(n).and_then(|k| app.loads.get(k)).copied().unwrap_or(0.0);
+        let h = ui.spring(id("past", i), 4.0 + v * (line.h - 4.0), (1.0, 160.0));
+        let x = line.x + (i as f32 + 0.5) * line.w / n as f32;
+        ui.p.bar(rect(x - 1.5, line.bottom() - h, 3.0, h), 1.5, mix(c.bar, c.accent_line, (i as f32 / n as f32).powi(3) * 0.9));
+    }
+    ui.p.label("Processor, last minute", META, rect(g.x, g.bottom() - 40.0, g.w, 18.0), Align::Center, c.muted);
+}
+
 pub fn system(app: &mut App, ui: &mut Ui, a: Rect) {
-    let l = app.model.load.clone().unwrap_or_default();
+    // Lent out while the screen is drawn; nothing else looks at it meanwhile.
+    let l = app.model.load.take();
+    system_of(app, ui, a, l.as_ref().unwrap_or(&Default::default()));
+    app.model.load = l;
+}
+
+fn system_of(app: &mut App, ui: &mut Ui, a: Rect, l: &crate::engine::Load) {
     let note = if l.total > 0 { format!("Running for {}", uptime(l.uptime)) } else { "One moment".into() };
     let b = app.head(ui, a, Page::System, &note);
     let c = ui.c();
+    let narrow = b.w < 800.0;
     let w = 380.0;
-    let g = rect(b.x, b.y + 16.0, w, 372.0);
-    ui.enter(1, 26.0, |ui| {
-        ui.panel(g, "Right now");
-        gauge(ui, id("cpu", 0), g.x + w * 0.27, g.y + 108.0, l.cpu, "Processor", "all cores together");
-        gauge(ui, id("memory", 0), g.x + w * 0.73, g.y + 108.0, l.memory as f32 / l.total.max(1) as f32, "Memory", &format!("{} of {}", size(l.memory), size(l.total)));
-        // The last minute of the processor.
-        let line = rect(g.x + 26.0, g.y + 232.0, w - 52.0, 84.0);
-        let n = 48;
-        for i in 0..n {
-            let v = (app.loads.len() + i).checked_sub(n).and_then(|k| app.loads.get(k)).copied().unwrap_or(0.0);
-            let h = ui.spring(id("past", i), 4.0 + v * (line.h - 4.0), (1.0, 160.0));
-            let x = line.x + (i as f32 + 0.5) * line.w / n as f32;
-            ui.p.bar(rect(x - 1.5, line.bottom() - h, 3.0, h), 1.5, mix(c.bar, c.accent_line, (i as f32 / n as f32).powi(3) * 0.9));
-        }
-        ui.p.label("Processor, last minute", META, rect(g.x, g.bottom() - 40.0, w, 18.0), Align::Center, c.muted);
-    });
-    let view = rect(b.x + w + 12.0, b.y, b.w - w - 4.0, b.h + 20.0);
     let step = ROW + GAP;
-    let (x, rw) = (view.x + 8.0, view.w - 16.0);
-    if l.running.is_empty() {
-        for i in 0..6 {
-            ui.placeholder(rect(x, b.y + 16.0 + i as f32 * step, rw, ROW), i);
-        }
-        return;
+    let view = if narrow { rect(b.x - 8.0, b.y, b.w + 16.0, b.h + 20.0) } else { rect(b.x + w + 12.0, b.y, b.w - w - 4.0, b.h + 20.0) };
+    if !narrow {
+        ui.enter(1, 26.0, |ui| right_now(app, ui, l, rect(b.x, b.y + 16.0, w, 372.0)));
     }
-    app.scrolled(ui, Page::System.key(), view, l.running.len() as f32 * step + 76.0, |app, ui, dy| {
-        ui.enter(2, 26.0, |ui| ui.p.label("Open apps by memory. Closing one asks it nicely, so it can still save.", META, rect(x + 4.0, view.y + dy + 6.0, rw, 18.0), Align::Left, c.muted));
+    // In a narrow window the gauges are the first thing in the list.
+    let above = if narrow { 16.0 + 372.0 + 16.0 } else { 0.0 };
+    let (x, rw) = (view.x + 8.0, view.w - 16.0);
+    app.scrolled(ui, Page::System.key(), view, above + l.running.len().max(6) as f32 * step + 76.0, |app, ui, dy| {
+        let top = view.y + dy + above;
+        if narrow {
+            ui.enter(1, 26.0, |ui| right_now(app, ui, l, rect(x, view.y + dy + 16.0, rw, 372.0)));
+        }
+        if l.running.is_empty() {
+            for i in 0..6 {
+                ui.placeholder(rect(x, top + 16.0 + i as f32 * step, rw, ROW), i);
+            }
+            return;
+        }
+        ui.enter(2, 26.0, |ui| ui.p.label("Open apps by memory. Closing one asks it nicely, so it can still save.", META, rect(x + 4.0, top + 6.0, rw, 18.0), Align::Left, c.muted));
         for (i, r) in l.running.iter().enumerate() {
             // Rows glide to their new place when the order changes.
             let k = id(&r.name, 3);
             let at = ui.spring(k ^ 1, i as f32, SOFT);
-            let y = view.y + dy + 36.0 + at * step;
+            let y = top + 36.0 + at * step;
             if y + step < view.y || y > view.bottom() {
                 continue;
             }

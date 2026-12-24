@@ -14,13 +14,15 @@ pub fn draw(app: &mut App, ui: &mut Ui, a: Rect) {
     let b = app.head(ui, a, Page::Settings, concat!("Cleaner ", env!("CARGO_PKG_VERSION")));
     let view = rect(b.x - 8.0, b.y, b.w + 16.0, b.h + 20.0);
     let gap = 20.0;
-    let w = ((b.w - gap) / 2.0).floor();
+    let narrow = b.w < 760.0;
+    let w = if narrow { b.w } else { ((b.w - gap) / 2.0).floor() };
     let line = 62.0;
     let kept = app.model.settings.kept.clone();
     let auto_h = 116.0 + 3.0 * line;
     let kept_h = 122.0 + kept.len() as f32 * 48.0;
     let (left, right) = (auto_h + 40.0 + 142.0, 40.0 + 2.0 * line + 40.0 + kept_h);
-    let content = left.max(right) + 100.0;
+    let tall = if narrow { left + 40.0 + right } else { left.max(right) };
+    let content = tall + 100.0;
     app.scrolled(ui, Page::Settings.key(), view, content, |app, ui, dy| {
         let y = view.y + dy + 16.0;
         // Automatic cleaning
@@ -71,8 +73,8 @@ pub fn draw(app: &mut App, ui: &mut Ui, a: Rect) {
             ui.p.label("Motion follows the animation setting of Windows.", META, rect(t.x, t.y + 94.0, t.w, 20.0), Align::Center, c.muted);
         });
         // Running
-        let x = b.x + w + gap;
-        let q = rect(x, y, w, 40.0 + 2.0 * line);
+        let (x, top) = if narrow { (b.x, y + left + 40.0) } else { (b.x + w + gap, y) };
+        let q = rect(x, top, w, 40.0 + 2.0 * line);
         ui.enter(2, 26.0, |ui| {
             ui.panel(q, "Running");
             let s = app.model.settings.clone();
@@ -111,7 +113,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, a: Rect) {
             }
         });
         ui.enter(6, 26.0, |ui| {
-            ui.p.label("Cleaner never goes online. Settings and history stay in your AppData folder.", META, rect(b.x, y + left.max(right) + 28.0, b.w, 20.0), Align::Center, c.muted)
+            ui.p.label("Cleaner never goes online. Settings and history stay in your AppData folder.", META, rect(b.x, y + tall + 28.0, b.w, 20.0), Align::Center, c.muted)
         });
     });
 }

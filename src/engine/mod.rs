@@ -5,16 +5,18 @@ pub mod calendar;
 pub mod files;
 pub mod index;
 pub mod junk;
+pub mod peek;
 #[cfg(feature = "dev")]
 pub mod sample;
 pub mod store;
 pub mod suggest;
+pub mod tasks;
 pub mod twins;
 pub mod win;
 
 use std::sync::Mutex;
 
-pub use win::quiet_thread;
+pub use win::{quiet_thread, saving};
 
 #[derive(Clone, Debug)]
 pub struct Drive {
@@ -72,8 +74,6 @@ pub struct Load {
 /// What a worker found out.
 pub enum News {
     Junk(Vec<junk::Item>),
-    Indexed(Box<index::Index>),
-    Twins(Vec<twins::Set>),
     Programs(Vec<Program>),
     Icon(String, Option<Vec<u32>>),
     Startup(Vec<Startup>),
@@ -81,10 +81,11 @@ pub enum News {
     Switched(String, bool, bool),
     Load(Load),
     Drives(Vec<Drive>, (u64, usize)),
-    Cleaned(Done),
-    /// Files that were to go to the Recycle Bin, and whether they did.
-    Recycled(Vec<(u32, bool)>),
+    /// The number of a task that came to its end, and what came out of it.
+    Over(u64, tasks::Outcome),
     Keep(String),
+    /// A preview, and the number it was asked for with.
+    Looked(u64, Box<peek::Seen>),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -137,6 +138,12 @@ pub fn forget_icons() {
     if let Ok(mut q) = ICONS.lock() {
         q.0.clear();
     }
+}
+
+/// How many threads may work on files at once: half of the processor at most, because the disk is what they wait for and
+/// the PC should stay quick for everything else. On battery two have to do.
+pub fn threads() -> usize {
+    if saving() { 2 } else { std::thread::available_parallelism().map_or(4, |n| n.get() / 2).clamp(2, 6) }
 }
 
 /// Runs work away from the interface.

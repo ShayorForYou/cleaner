@@ -463,6 +463,66 @@ pub fn icon(spec: &str) -> Option<Vec<u32>> {
     }
 }
 
+/// A picture of a file as Explorer would show it, or read from the file itself. Fits into a square of this side.
+const PICTURE: u32 = 1024;
+pub fn picture(path: &str) -> Option<(u32, u32, Vec<u32>)> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let p = thumbnail(path).or_else(|| decoded(path).ok());
+        CoUninitialize();
+        p
+    }
+}
+/// Turned the right way, and also of films and documents.
+unsafe fn thumbnail(path: &str) -> Option<(u32, u32, Vec<u32>)> {
+    unsafe {
+        let f: IShellItemImageFactory = SHCreateItemFromParsingName(pcw(&wide(path)), None).ok()?;
+        let h = f.GetImage(SIZE { cx: PICTURE as i32, cy: PICTURE as i32 }, SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY).ok()?;
+        let mut b = BITMAP::default();
+        GetObjectW(h.into(), size_of::<BITMAP>() as i32, Some(&mut b as *mut _ as _));
+        let (w, n) = (b.bmWidth, b.bmHeight.abs());
+        let mut px = vec![];
+        let mut ok = false;
+        if (1..=4096).contains(&w) && (1..=4096).contains(&n) {
+            px = vec![0u32; (w * n) as usize];
+            let mut i = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -n, biPlanes: 1, biBitCount: 32, ..Default::default() },
+                ..Default::default()
+            };
+            let dc = CreateCompatibleDC(None);
+            ok = GetDIBits(dc, h, 0, n as u32, Some(px.as_mut_ptr() as _), &mut i, DIB_RGB_COLORS) == n;
+            let _ = DeleteDC(dc);
+        }
+        let _ = DeleteObject(h.into());
+        // Some answer with an empty picture instead of none.
+        ok &= px.iter().any(|p| *p != 0);
+        // Films and photos come without alpha.
+        if px.iter().all(|p| p >> 24 == 0) {
+            px.iter_mut().for_each(|p| *p |= 0xFF00_0000);
+        }
+        ok.then_some((w as u32, n as u32, px))
+    }
+}
+unsafe fn decoded(path: &str) -> windows::core::Result<(u32, u32, Vec<u32>)> {
+    use windows::Win32::Graphics::Imaging::*;
+    unsafe {
+        let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let frame = f.CreateDecoderFromFilename(pcw(&wide(path)), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?.GetFrame(0)?;
+        let (mut w, mut h) = (0, 0);
+        frame.GetSize(&mut w, &mut h)?;
+        let k = (PICTURE as f32 / w.max(h).max(1) as f32).min(1.0);
+        let (w, h) = (((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1));
+        let small = f.CreateBitmapScaler()?;
+        small.Initialize(&frame, w, h, WICBitmapInterpolationModeFant)?;
+        let out = f.CreateFormatConverter()?;
+        out.Initialize(&small, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
+        let mut px = vec![0u32; (w * h) as usize];
+        let bytes = std::slice::from_raw_parts_mut(px.as_mut_ptr() as *mut u8, px.len() * 4);
+        out.CopyPixels(std::ptr::null(), w * 4, bytes)?;
+        Ok((w, h, px))
+    }
+}
+
 // ── what starts with Windows ──
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -678,10 +738,25 @@ pub fn taskbar(part: Option<f32>) {
     });
 }
 
-/// Lets the interface and everything else go first.
+/// Whether the PC runs on battery, or was asked to save energy.
+pub fn saving() -> bool {
+    use windows::Win32::System::Power::*;
+    let mut s = SYSTEM_POWER_STATUS::default();
+    unsafe { GetSystemPowerStatus(&mut s).is_ok() && (s.ACLineStatus == 0 || s.SystemStatusFlag == 1) }
+}
+/// Lets the interface and everything else go first. On battery Windows may also use the cores and the speed that take
+/// the least energy.
 pub fn quiet_thread() {
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+        if saving() {
+            let s = THREAD_POWER_THROTTLING_STATE {
+                Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
+                ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+                StateMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+            };
+            let _ = SetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, &s as *const _ as _, size_of_val(&s) as u32);
+        }
     }
 }
 /// Seconds between local time and UTC.

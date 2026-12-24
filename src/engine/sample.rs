@@ -153,3 +153,38 @@ pub fn history() -> Vec<Clean> {
         .map(|(d, mb, auto)| Clean { at: now - d * DAY, bytes: mb * MB, files: (*mb as usize) * 3, auto: *auto })
         .collect()
 }
+
+/// Previews of files that do not exist.
+pub fn look(t: &peek::Target) -> peek::Seen {
+    use peek::*;
+    let rows = |base: &str, v: &[(&str, u64, bool)]| v.iter().map(|(n, kb, dir)| Line { name: n.to_string(), path: format!("{base}\\{n}"), size: kb << 10, dir: *dir }).collect::<Vec<_>>();
+    let list = |v: Vec<Line>, count| Seen { size: v.iter().map(|l| l.size).sum(), count, modified: files::now() - 9 * DAY, there: true, view: View::List(v) };
+    match t {
+        Target::Folder(p) => list(rows(p, &[("Captures", 0, true), ("Lisbon", 0, true), ("boss fight.mkv", 1_949_696, false), ("notes.txt", 14, false), ("cover.png", 840, false)]), 5),
+        Target::Junk(i) => list(rows("C:\\Users\\sam\\AppData\\Local\\Temp", &[("setup_4f21.tmp", 412_300, false), ("update.log", 88_120, false), ("chunk_0012.bin", 20_480, false), ("thumbs.jpg", 912, false), ("session.json", 48, false)]), i.files),
+        Target::File(p) => {
+            let view = match kind_of(p) {
+                Kind::Image | Kind::Video => {
+                    let (w, h) = (960u32, 640u32);
+                    let px = (0..w * h).map(|i| {
+                        let (x, y) = ((i % w) as f32 / w as f32, (i / w) as f32 / h as f32);
+                        let hill = 0.62 + 0.10 * (x * 7.0).sin() + 0.05 * (x * 17.0).cos();
+                        let sun = (x - 0.7).hypot((y - 0.3) * 0.67) < 0.07;
+                        let (r, g, b) = if sun {
+                            (255.0, 236.0, 200.0)
+                        } else if y > hill {
+                            (30.0, 96.0 - 60.0 * (y - hill), 84.0)
+                        } else {
+                            (150.0 + 90.0 * y, 190.0 - 20.0 * y, 200.0 - 50.0 * y)
+                        };
+                        0xFF00_0000 | (r as u32) << 16 | (g as u32) << 8 | b as u32
+                    });
+                    View::Picture { w, h, px: px.collect() }
+                }
+                Kind::Document | Kind::Other => View::Text((1..60).map(|i| format!("{i}. The harbour was quiet, and the first tram had not left yet.")).collect::<Vec<_>>().join("\n")),
+                _ => View::Nothing,
+            };
+            Seen { size: 9 << 20, count: 1, modified: files::now() - 20 * DAY, there: true, view }
+        }
+    }
+}

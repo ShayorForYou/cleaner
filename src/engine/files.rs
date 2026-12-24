@@ -31,7 +31,12 @@ pub fn parent_of(path: &str) -> &str {
 }
 /// Whether `path` is `root` or lies inside it. Windows does not care about case.
 pub fn inside(path: &str, root: &str) -> bool {
-    let root = root.trim_end_matches(['\\', '/']).to_lowercase();
+    let root = root.trim_end_matches(['\\', '/']);
+    if path.is_ascii() && root.is_ascii() {
+        let (p, r) = (path.as_bytes(), root.as_bytes());
+        return !r.is_empty() && p.len() >= r.len() && p[..r.len()].eq_ignore_ascii_case(r) && matches!(p.get(r.len()), None | Some(b'\\' | b'/'));
+    }
+    let root = root.to_lowercase();
     !root.is_empty() && path.to_lowercase().strip_prefix(&root).is_some_and(|x| x.is_empty() || x.starts_with(['\\', '/']))
 }
 
@@ -105,7 +110,7 @@ mod os {
                         modified: secs(d.ftLastWriteTime),
                         created: secs(d.ftCreationTime),
                         link: reparse && matches!(d.dwReserved0, SYMLINK | JUNCTION),
-                        cloud: a & (FILE_ATTRIBUTE_OFFLINE.0 | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0 | FILE_ATTRIBUTE_RECALL_ON_OPEN.0) != 0,
+                        cloud: a & AWAY != 0,
                     });
                 }
                 if FindNextFileW(h, &mut d).is_err() {
@@ -127,10 +132,17 @@ mod os {
         unsafe { GetFileAttributesExW(PCWSTR(long(path).as_ptr()), GetFileExInfoStandard, &mut d as *mut _ as _).ok()? };
         Some((((d.nFileSizeHigh as u64) << 32) | d.nFileSizeLow as u64, secs(d.ftLastWriteTime)))
     }
+    /// Whether reading the file would download it.
+    pub fn in_cloud(path: &str) -> bool {
+        let a = unsafe { GetFileAttributesW(PCWSTR(long(path).as_ptr())) };
+        a != INVALID_FILE_ATTRIBUTES && a & AWAY != 0
+    }
     pub fn open(path: &str) -> std::io::Result<std::fs::File> {
         let w = long(path);
         std::fs::File::open(String::from_utf16_lossy(&w[..w.len() - 1]))
     }
+    /// What marks a file whose contents are elsewhere.
+    const AWAY: u32 = FILE_ATTRIBUTE_OFFLINE.0 | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0 | FILE_ATTRIBUTE_RECALL_ON_OPEN.0;
     /// Whether a program holds the file open.
     pub fn in_use(path: &str) -> bool {
         use windows::Win32::Foundation::{CloseHandle, ERROR_SHARING_VIOLATION, GENERIC_READ};
@@ -171,8 +183,26 @@ mod os {
     pub fn open(p: &str) -> std::io::Result<std::fs::File> {
         std::fs::File::open(p)
     }
+    pub fn in_cloud(_: &str) -> bool {
+        false
+    }
     pub fn in_use(_: &str) -> bool {
         false
     }
 }
-pub use os::{in_use, list, open, stat};
+pub use os::{in_cloud, in_use, list, open, stat};
+
+#[cfg(test)]
+mod tests {
+    use super::inside;
+
+    #[test]
+    fn inside_means_whole_names() {
+        for (p, r, yes) in [
+            ("C:\\Users\\me\\a", "c:\\users\\ME\\", true), ("C:\\Users\\me", "C:\\Users\\me", true), ("C:\\Users\\meg", "C:\\Users\\me", false),
+            ("C:\\Users", "C:\\Users\\me", false), ("C:\\Users", "", false), ("C:\\École\\a", "c:\\éCOLE", true), ("C:\\Écoles", "C:\\École", false),
+        ] {
+            assert_eq!(inside(p, r), yes, "{p} in {r}");
+        }
+    }
+}

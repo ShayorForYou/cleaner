@@ -30,10 +30,19 @@ pub const WM_TRAY: u32 = WM_APP + 2;
 pub const CLASS: windows::core::PCWSTR = w!("CleanerWindow");
 /// Height of the strip at the top that moves the window.
 pub const STRIP: f32 = 44.0;
-const MIN: (f32, f32) = (980.0, 700.0);
+/// Below this the screens would have to leave things out.
+const MIN: (f32, f32) = (660.0, 540.0);
 const FIRST: (f32, f32) = (1160.0, 800.0);
 /// NIN_BALLOONUSERCLICK, which the bindings leave out.
 const BALLOON_CLICKED: u32 = WM_USER + 5;
+/// Radius of the corners where Windows does not round them itself.
+const CORNER: f32 = 12.0;
+/// How far inside the window its edges can be gripped, and how much of an edge belongs to the corner.
+const GRIP: f32 = 6.0;
+const GRIP_CORNER: f32 = 16.0;
+/// Pictures per second for things that only breathe or wait, and while another window has the attention.
+const AMBIENT: u32 = 30;
+const ASIDE: u32 = 90;
 const TIMER_MOVE: usize = 1;
 const TIMER_CHORES: usize = 2;
 
@@ -88,6 +97,8 @@ struct Window {
     tracking: bool,
     /// Another window hides this one completely, so nothing is drawn.
     covered: bool,
+    /// Windows does not round this window, so its shape is cut here.
+    cut: bool,
     /// Refreshes of the display per second.
     hz: u32,
     taskbar_created: u32,
@@ -99,6 +110,8 @@ struct Window {
 thread_local! {
     static WINDOW: Cell<*mut Window> = const { Cell::new(null_mut()) };
     static BUSY: Cell<bool> = const { Cell::new(false) };
+    /// Same as `Window::cut`, for messages that arrive in the middle of other work.
+    static CUT: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Runs `f` on the window, unless a message arrived in the middle of other work on it.
@@ -181,6 +194,11 @@ impl Window {
         #[cfg(feature = "dev")]
         let t = Instant::now();
         self.app.frame(ui, unsafe { IsZoomed(self.hwnd).as_bool() });
+        if self.cut && !unsafe { IsZoomed(self.hwnd).as_bool() } {
+            // The cut has hard edges; a fine line softens them.
+            let all = crate::gfx::rect(0.5, 0.5, ui.p.width() - 1.0, ui.p.height() - 1.0);
+            ui.p.bar_edge(all, CORNER, 1.0, crate::gfx::fade(ui.c().ink, 0.16));
+        }
         let drawn = ui.end();
         #[cfg(feature = "dev")]
         self.script.timed(t.elapsed().as_secs_f32() * 1000.0);
@@ -190,7 +208,7 @@ impl Window {
         }
         #[cfg(feature = "dev")]
         self.script.after(ui);
-        let visible = match drawn.and_then(|_| ui.p.present(if ui.ambient && !ui.animating && self.hz >= 100 { 2 } else { 1 })) {
+        let visible = match drawn.and_then(|_| ui.p.present(if ui.ambient && !ui.animating { (self.hz / AMBIENT).clamp(1, 4) } else { 1 })) {
             Ok(v) => v,
             Err(e) => {
                 // The graphics device went away: a driver update, a crash, or a switch of graphics cards.
@@ -218,7 +236,7 @@ impl Window {
                         let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
                     }
                     Ask::Quit => {
-                        let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(1), LPARAM(0));
+                        let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(2), LPARAM(0));
                     }
                 }
             }
@@ -232,6 +250,14 @@ impl Window {
         unsafe {
             let _ = DwmSetWindowAttribute(self.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
         }
+    }
+
+    /// Round corners: Windows 11 makes them, with its own shadow. Where it does not know how, the window cuts its shape.
+    fn round_corners(&mut self) {
+        let round = DWMWCP_ROUND;
+        let done = unsafe { DwmSetWindowAttribute(self.hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as _, 4) };
+        // Wine says yes to everything.
+        self.cut = done.is_err() || crate::gfx::wine();
     }
 
     fn show(&mut self) {
@@ -347,6 +373,10 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
             WM_NCCALCSIZE if wp.0 != 0 => {
                 // Keep the invisible borders Windows uses for resizing, and take the title bar away.
                 let p = &mut *(lp.0 as *mut NCCALCSIZE_PARAMS);
+                // A window that cuts its own shape has no borders outside of it.
+                if CUT.get() && !IsZoomed(hwnd).as_bool() {
+                    return done;
+                }
                 let top = p.rgrc[0].top;
                 default();
                 p.rgrc[0].top = top;
@@ -367,9 +397,9 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                     let s = w.scale();
                     let (x, y) = (p.x as f32 / s, p.y as f32 / s);
                     let zoomed = IsZoomed(hwnd).as_bool();
-                    if !zoomed && y < 5.0 {
-                        let r = w.client().0 as f32 / s;
-                        return LRESULT(if x < 12.0 { HTTOPLEFT } else if x > r - 12.0 { HTTOPRIGHT } else { HTTOP } as isize);
+                    let (cw, ch) = w.client();
+                    if let Some(g) = grip(x, y, cw as f32 / s, ch as f32 / s).filter(|_| !zoomed) {
+                        return LRESULT(g as isize);
                     }
                     if w.app.maximise_button.has(x, y) {
                         return LRESULT(HTMAXBUTTON as isize); // brings up the snap layouts of Windows 11
@@ -498,6 +528,7 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                             w.frame();
                         }
                     });
+                    cut(hwnd);
                 } else {
                     with(|w| w.ui.iter_mut().for_each(|u| u.p.trim()));
                 }
@@ -583,10 +614,17 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 default()
             }
             WM_CLOSE => {
-                let stay = wp.0 != 1 && with(|w| w.app.wants_tray()).unwrap_or(false);
+                // 1 is the installer, which has to go on in any case; 2 is a person who asked to quit.
+                let stay = wp.0 == 0 && with(|w| w.app.wants_tray()).unwrap_or(false);
                 if stay {
                     with(|w| w.hide());
-                } else if with(|w| w.app.may_quit()).unwrap_or(true) {
+                } else if wp.0 == 1
+                    || with(|w| {
+                        w.dirty = true;
+                        w.app.may_quit()
+                    })
+                    .unwrap_or(true)
+                {
                     let _ = DestroyWindow(hwnd);
                 }
                 done
@@ -618,6 +656,56 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 if mine == Some(true) { LRESULT(1) } else { default() }
             }
         }
+    }
+}
+
+/// Gives the window its shape after its size changed. Not inside of [`with`], because Windows answers with messages.
+fn cut(hwnd: HWND) {
+    let Some((true, scale)) = with(|w| (w.cut, w.scale() / zoom())) else { return };
+    unsafe {
+        if IsZoomed(hwnd).as_bool() {
+            SetWindowRgn(hwnd, None, true);
+            return;
+        }
+        let mut r = RECT::default();
+        if GetWindowRect(hwnd, &mut r).is_ok() {
+            let d = (CORNER * 2.0 * scale) as i32;
+            // The region belongs to Windows from here on.
+            SetWindowRgn(hwnd, Some(CreateRoundRectRgn(0, 0, r.right - r.left + 1, r.bottom - r.top + 1, d, d)), true);
+        }
+    }
+}
+
+/// The edge or corner of a window of `w` by `h` that is gripped at this point.
+fn grip(x: f32, y: f32, w: f32, h: f32) -> Option<u32> {
+    let (left, right, top, bottom) = (x < GRIP, x >= w - GRIP, y < GRIP, y >= h - GRIP);
+    if !(left || right || top || bottom) {
+        return None;
+    }
+    // Near a corner either edge pulls both ways.
+    let (l, r, t, b) = (x < GRIP_CORNER, x >= w - GRIP_CORNER, y < GRIP_CORNER, y >= h - GRIP_CORNER);
+    Some(match () {
+        _ if t && l => HTTOPLEFT,
+        _ if t && r => HTTOPRIGHT,
+        _ if b && l => HTBOTTOMLEFT,
+        _ if b && r => HTBOTTOMRIGHT,
+        _ if top => HTTOP,
+        _ if bottom => HTBOTTOM,
+        _ if left => HTLEFT,
+        _ => HTRIGHT,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_edge_and_corner_can_be_gripped() {
+        let at = |x, y| grip(x, y, 800.0, 600.0);
+        assert_eq!([at(2.0, 300.0), at(798.0, 300.0), at(400.0, 2.0), at(400.0, 598.0)], [HTLEFT, HTRIGHT, HTTOP, HTBOTTOM].map(Some));
+        assert_eq!([at(12.0, 2.0), at(798.0, 12.0), at(2.0, 590.0), at(790.0, 598.0)], [HTTOPLEFT, HTTOPRIGHT, HTBOTTOMLEFT, HTBOTTOMRIGHT].map(Some));
+        assert_eq!([at(400.0, 300.0), at(10.0, 300.0), at(770.0, 20.0)], [None; 3]);
     }
 }
 
@@ -669,13 +757,15 @@ pub fn run(app: App, background: bool) -> Result<()> {
             Default::default(), CLASS, pcw(&title), WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 800, 600, None, None, Some(instance()), None,
         )?;
         HWND_NOW.store(hwnd.0 as isize, Ordering::Relaxed);
-        let w = Box::new(Window {
-            hwnd, ui: None, app, tray: None, dirty: true, shown: false, tracking: false, covered: false, hz: 60,
+        let mut w = Box::new(Window {
+            hwnd, ui: None, app, tray: None, dirty: true, shown: false, tracking: false, covered: false, cut: false, hz: 60,
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")), show_me: show_message(),
             #[cfg(feature = "dev")]
             script: crate::dev::Script::new(),
         });
         w.colour_frame();
+        w.round_corners();
+        CUT.set(w.cut);
 
         // Where it was last time if that is still on a screen, otherwise in the middle.
         let s = w.scale() / zoom();
@@ -702,6 +792,7 @@ pub fn run(app: App, background: bool) -> Result<()> {
         SetCoalescableTimer(Some(hwnd), TIMER_CHORES, 300_000, None, 60_000);
         with(|w| w.hz = refresh(hwnd));
         with(|w| w.update_tray());
+        cut(hwnd);
         if !background {
             with(|w| w.show());
             if place.is_some_and(|p| p[4] == 1) {
@@ -736,7 +827,9 @@ pub fn run(app: App, background: bool) -> Result<()> {
                 }
                 if w.dirty || due || w.ui.as_ref().is_none_or(|u| u.moving()) {
                     if w.frame() {
-                        return 0;
+                        // While another window has the attention, what only breathes does so in larger steps.
+                        let resting = w.ui.as_ref().is_some_and(|u| u.ambient && !u.animating) && !w.dirty;
+                        return if resting && GetForegroundWindow() != w.hwnd { ASIDE } else { 0 };
                     }
                     w.covered = w.ui.is_some();
                     return 100;

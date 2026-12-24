@@ -44,6 +44,10 @@ One small program, nothing to set up, and it never goes online.
 
 <sub>The pictures show made-up data.</sub>
 
+**Preview.** The eye beside a file, or beside an entry of the clean-up list, shows what it is before it goes: the picture, the beginning of a text, or which files would be removed. <kbd>←</kbd> and <kbd>→</kbd> move through the list, <kbd>Del</kbd> removes, and a button opens the folder it is in. Files that are only in the cloud are not downloaded for it.
+
+**In the background.** Press *Hide* and a clean goes on in a ribbon at the top while you use the rest of the program. Ask for more and it lines up: one thing is removed and one is read at the same time, never more, so the PC stays quick.
+
 ## What it never does
 
 - It only cleans places from a fixed list. Your Desktop, Documents, Downloads, Pictures, Music, Videos and OneDrive are never part of a clean.
@@ -64,7 +68,7 @@ Get one of these from the [latest release](../../releases/latest):
 | `Cleaner-Setup-x64.exe` | Installs for you alone, without administrator rights |
 | `Cleaner-x64.exe` | The same program without installing |
 
-The files are not signed yet, so Windows SmartScreen warns the first time you open one: choose *More info › Run anyway*. `SHA256SUMS.txt` in the release has their checksums.
+`SHA256SUMS.txt` in the release has their checksums.
 
 Settings and history are kept in `%APPDATA%\Cleaner`. Uninstalling removes them.
 
@@ -82,7 +86,7 @@ Settings and history are kept in `%APPDATA%\Cleaner`. Uninstalling removes them.
 
 ## How it stays quick
 
-It is written in Rust and drawn with Direct2D on the graphics card. Shapes, text and shadows are prepared once and used again. All work on files happens away from the interface and uses at most half of the processor. When nothing moves, nothing is drawn. In the tray it gives its graphics memory and lists back and wakes once every five minutes. A list of 300,000 files takes about 12 MB.
+It is written in Rust and drawn with Direct2D on the graphics card. Shapes, text and shadows are prepared once and used again. All work on files happens away from the interface and uses at most half of the processor, or two threads on battery. When nothing moves, nothing is drawn, and what only waits is drawn about 30 times a second. In the tray it gives its graphics memory and lists back and wakes once every five minutes. A list of 300,000 files takes about 12 MB.
 
 Reading the PC starts while the opening animation plays, so nothing waits for it, and a click or a key skips it. If animations are switched off in Windows, they are off here too.
 

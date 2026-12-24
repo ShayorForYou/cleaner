@@ -58,10 +58,12 @@ pub struct Row<'a> {
     pub shared: Id,
     /// Room kept free on the right for a control.
     pub trailing: f32,
+    /// Room kept free to the left of the value.
+    pub before: f32,
 }
 impl Default for Row<'_> {
     fn default() -> Self {
-        Row { icon: icons::FILE, title: "", note: "", value: "", shared: 0, trailing: 0.0 }
+        Row { icon: icons::FILE, title: "", note: "", value: "", shared: 0, trailing: 0.0, before: 0.0 }
     }
 }
 
@@ -435,7 +437,7 @@ impl Ui {
     }
     pub fn row_text(&mut self, r: Rect, left: f32, row: &Row) {
         let c = self.c();
-        let mut room = r.w - left - 18.0 - row.trailing;
+        let mut room = r.w - left - 18.0 - row.trailing - row.before;
         if !row.value.is_empty() {
             let w = self.p.measure(row.value, BODY).0;
             self.p.label(row.value, BODY, rect(r.right() - 18.0 - row.trailing - w, r.y, w + 2.0, r.h), Align::Left, c.ink);

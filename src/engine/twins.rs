@@ -1,12 +1,13 @@
 //! Files with exactly the same content. Size first, then the beginning, then everything; and before a copy is
 //! removed it is compared byte by byte with the one that stays.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use super::files;
 use super::index::Index;
+use super::junk::Progress;
 
 /// The first is the one that stays.
 #[derive(Clone, Debug)]
@@ -46,7 +47,7 @@ impl Hasher {
     }
 }
 
-fn print(path: &str, whole: bool, size: u64, stop: &AtomicBool, buf: &mut [u8]) -> Option<Print> {
+fn print(path: &str, whole: bool, size: u64, p: &Progress, buf: &mut [u8]) -> Option<Print> {
     let mut f = files::open(path).ok()?;
     let mut h = Hasher::new();
     if !whole {
@@ -61,7 +62,7 @@ fn print(path: &str, whole: bool, size: u64, stop: &AtomicBool, buf: &mut [u8]) 
     }
     let mut total = 0;
     loop {
-        if stop.load(Relaxed) {
+        if p.stop.load(Relaxed) {
             return None;
         }
         // Fill the buffer, so that the pieces do not depend on how the disk hands them out.
@@ -77,28 +78,32 @@ fn print(path: &str, whole: bool, size: u64, stop: &AtomicBool, buf: &mut [u8]) 
         }
         h.eat(&buf[..n]);
         total += n as u64;
+        p.done.fetch_add(n as u64, Relaxed);
     }
     (total == size).then_some(Print(h.0, h.1))
 }
 
-fn split(sets: Vec<Vec<u32>>, x: &Index, whole: bool, stop: &AtomicBool) -> Vec<Vec<u32>> {
+fn split(sets: Vec<Vec<u32>>, x: &Index, whole: bool, p: &Progress) -> Vec<Vec<u32>> {
     let jobs: Vec<(usize, u32)> = sets.iter().enumerate().flat_map(|(i, s)| s.iter().map(move |f| (i, *f))).collect();
     let next = AtomicUsize::new(0);
+    if whole {
+        p.total.store(jobs.iter().map(|j| x.files[j.1 as usize].size).sum(), Relaxed);
+    }
     // Two readers keep a disk busy; more only make it jump around.
     let prints: Vec<(usize, u32, Print)> = std::thread::scope(|s| {
         let t: Vec<_> = (0..if whole { 2 } else { 4 })
             .map(|_| {
                 s.spawn(|| {
                     super::quiet_thread();
-                    let mut buf = vec![0u8; 1 << 20];
+                    let mut buf = vec![0u8; if whole { 1 << 20 } else { 0 }];
                     let mut out = vec![];
                     while let Some((i, id)) = jobs.get(next.fetch_add(1, Relaxed)) {
-                        if stop.load(Relaxed) {
+                        if p.stop.load(Relaxed) {
                             break;
                         }
                         let f = &x.files[*id as usize];
-                        if let Some(p) = print(&x.path(f), whole, f.size, stop, &mut buf) {
-                            out.push((*i, *id, p));
+                        if let Some(h) = print(&x.path(f), whole, f.size, p, &mut buf) {
+                            out.push((*i, *id, h));
                         }
                     }
                     out
@@ -114,13 +119,13 @@ fn split(sets: Vec<Vec<u32>>, x: &Index, whole: bool, stop: &AtomicBool) -> Vec<
     by.into_values().filter(|v| v.len() > 1).collect()
 }
 
-pub fn find(x: &Index, stop: &AtomicBool) -> Vec<Set> {
+pub fn find(x: &Index, p: &Progress) -> Vec<Set> {
     let mut by: HashMap<u64, Vec<u32>> = HashMap::new();
     for (i, f) in x.files.iter().enumerate().filter(|(_, f)| f.size >= SMALLEST) {
         by.entry(f.size).or_default().push(i as u32);
     }
     let sets = by.into_values().filter(|v| v.len() > 1).collect();
-    let sets = split(split(sets, x, false, stop), x, true, stop);
+    let sets = split(split(sets, x, false, p), x, true, p);
     let mut out: Vec<Set> = sets
         .into_iter()
         .map(|mut v| {
@@ -138,11 +143,9 @@ pub fn find(x: &Index, stop: &AtomicBool) -> Vec<Set> {
 
 /// Takes one file of every set off the list when all of it was chosen, so something always stays.
 pub fn leave_one(sets: &[Set], ids: &mut Vec<u32>) {
-    for s in sets {
-        if s.files.iter().all(|f| ids.contains(f)) {
-            ids.retain(|i| *i != s.files[0]);
-        }
-    }
+    let all: HashSet<u32> = ids.iter().copied().collect();
+    let stay: HashSet<u32> = sets.iter().filter(|s| s.files.iter().all(|f| all.contains(f))).map(|s| s.files[0]).collect();
+    ids.retain(|i| !stay.contains(i));
 }
 
 /// Byte by byte.
@@ -198,8 +201,10 @@ mod tests {
             fs::write(s(p), d).unwrap();
         }
         let home = base.to_str().unwrap().to_string();
-        let x = super::super::index::build(&[home.clone()], &home, &[], &AtomicUsize::new(0), &AtomicBool::new(false));
-        let sets = find(&x, &AtomicBool::new(false));
+        let x = super::super::index::build(&[home.clone()], &home, &[], &AtomicUsize::new(0), &std::sync::atomic::AtomicBool::new(false));
+        let p = Progress::default();
+        let sets = find(&x, &p);
+        assert_eq!((p.done.load(Relaxed), p.total.load(Relaxed)), (3_600_000, 3_600_000));
         assert_eq!(sets.len(), 1);
         assert_eq!(sets[0].files.len(), 3);
         assert_eq!(sets[0].spare(), 1_800_000);

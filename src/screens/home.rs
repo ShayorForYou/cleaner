@@ -1,7 +1,5 @@
 //! The first screen: what can go, what is worth doing, how the week went, and the way to everything else.
 
-use std::sync::atomic::Ordering::Relaxed;
-
 use crate::app::{App, Page};
 use crate::engine::index::Shelf;
 use crate::engine::suggest::{Do, Suggestion};
@@ -10,9 +8,28 @@ use crate::ui::kit::*;
 use crate::ui::theme::*;
 use crate::ui::*;
 
+/// Heights that everything needs at least; a smaller window scrolls.
+const TALL: f32 = 624.0;
+
 pub fn draw(app: &mut App, ui: &mut Ui, a: Rect) {
+    let narrow = a.w < 860.0;
+    let (cards, tools_h) = (338.0 + 40.0 + 104.0 + 40.0 + 132.0 + 8.0, 5.0 * 112.0 + 4.0 * 12.0);
+    let content = if narrow { cards + 24.0 + tools_h } else { TALL.max(a.h) };
+    if content <= a.h {
+        return cards_and_tools(app, ui, a, false);
+    }
+    let view = rect(a.x - 24.0, a.y - 2.0, a.w + 48.0, a.h + 26.0);
+    app.scrolled(ui, Page::Home.key(), view, content + 28.0, |app, ui, dy| {
+        cards_and_tools(app, ui, rect(a.x, a.y + dy, a.w, if narrow { cards } else { content }), narrow);
+        if narrow {
+            tools(app, ui, rect(a.x, a.y + dy + cards + 24.0, a.w, tools_h));
+        }
+    });
+}
+
+fn cards_and_tools(app: &mut App, ui: &mut Ui, a: Rect, narrow: bool) {
     let gap = 20.0;
-    let w = ((a.w - gap) / 2.0).floor();
+    let w = if narrow { a.w } else { ((a.w - gap) / 2.0).floor() };
     let spare = (a.h - 624.0).max(0.0);
     let hero_rect = rect(a.x, a.y + 4.0, w, 338.0 + (spare * 0.35).min(90.0));
     let card = rect(a.x, hero_rect.bottom() + 40.0, w, 104.0);
@@ -22,7 +39,9 @@ pub fn draw(app: &mut App, ui: &mut Ui, a: Rect) {
     if week.h > 60.0 {
         ui.enter(4, 26.0, |ui| activity(app, ui, week));
     }
-    tools(app, ui, rect(a.x + w + gap, a.y + 4.0, a.w - w - gap, a.h - 4.0));
+    if !narrow {
+        tools(app, ui, rect(a.x + w + gap, a.y + 4.0, a.w - w - gap, a.h - 4.0));
+    }
 }
 
 fn hero(app: &mut App, ui: &mut Ui, r: Rect) {
@@ -43,13 +62,14 @@ fn hero(app: &mut App, ui: &mut Ui, r: Rect) {
     // The block in the middle sits a little higher than the exact centre.
     let y = r.y + (r.h - 338.0) * 0.4;
     ui.accent_chip(id("full", 0), cx, y + 30.0, &if busy { "Looking around".to_string() } else { format!("{:.0}% full", full * 100.0) });
-    ui.rolling_label(id("hero label", 0), if known && ready == 0 { "Nothing left to clean" } else { "Can go right now" }, BODY, rect(r.x, y + 68.0, r.w, 22.0), Align::Center, c.muted);
+    ui.rolling_label(id("hero label", 0), if known && ready == 0 { if m.tasks.removing() { "Being cleaned" } else { "Nothing left to clean" } } else { "Can go right now" }, BODY, rect(r.x, y + 68.0, r.w, 22.0), Align::Center, c.muted);
     ui.rolling_bytes(id("hero size", 0), ready, HERO, LARGE, cx, y + 88.0);
-    let seen = m.count.load(Relaxed);
-    let note = if m.indexing {
-        format!("{} files seen", number(seen as u64))
+    let note = if m.indexing() {
+        format!("{} files seen", number(m.seen() as u64))
+    } else if known && ready == 0 && m.tasks.removing() {
+        "In the background".into()
     } else if known {
-        format!("{}  ·  nothing of yours", count(m.items.iter().flatten().filter(|i| i.group.safe() && !i.busy).count(), "place"))
+        format!("{}  ·  nothing of yours", count(m.items.iter().flatten().enumerate().filter(|(n, i)| i.group.safe() && m.open(*n)).count(), "place"))
     } else {
         "One moment".into()
     };
@@ -58,11 +78,10 @@ fn hero(app: &mut App, ui: &mut Ui, r: Rect) {
     let bw = 220.0;
     let quiet = 104.0;
     let x = cx - (bw + quiet + 10.0) / 2.0;
-    let (can, text) = (known && ready > 0 && !m.quiet, if m.quiet { "Cleaning".to_string() } else if known && ready > 0 { format!("Clean {}", size(ready)) } else { "Clean".into() });
+    let (can, text) = (known && ready > 0, if known && ready > 0 { format!("Clean {}", size(ready)) } else { "Clean".into() });
     if ui.main_button(id("clean now", 0), rect(x, y + 244.0, bw, 50.0), &text, Some(icons::SPARKLE), false, can) {
         app.model.pick_safe();
-        app.go(ui, Page::Clean);
-        app.model.clean();
+        app.clean(ui);
         return;
     }
     if ui.main_button(id("review", 0), rect(x + bw + 10.0, y + 244.0, quiet, 50.0), "Review", None, true, true) {
@@ -179,11 +198,11 @@ fn activity(app: &mut App, ui: &mut Ui, r: Rect) {
 fn tools(app: &mut App, ui: &mut Ui, r: Rect) {
     let m = &app.model;
     let shelf = |s: Shelf| app.sums.get(&s).map(|(n, b)| (if *n > 0 { size(*b) } else { "None".into() }, s.note().to_string()));
-    let wait = || ("".to_string(), if m.indexing { "Looking".to_string() } else { "".into() });
+    let wait = || ("".to_string(), if m.indexing() { "Looking".to_string() } else { "".into() });
     let on = m.startup.iter().flatten().filter(|s| s.on).count();
     let free = m.system_drive().map_or(String::new(), |d| format!("{} free", size(d.free)));
     let all: [(Page, (String, String)); 10] = [
-        (Page::Clean, (if m.items.is_some() { size(m.items.iter().flatten().filter(|i| !i.busy).map(|i| i.size).sum()) } else { String::new() }, "Choose what goes".into())),
+        (Page::Clean, (if m.items.is_some() { size(m.items.iter().flatten().enumerate().filter(|(n, _)| m.open(*n)).map(|(_, i)| i.size).sum()) } else { String::new() }, "Choose what goes".into())),
         (Page::Storage, (free, "What takes the room".into())),
         (Page::Files(Shelf::Large), shelf(Shelf::Large).unwrap_or_else(wait)),
         (Page::Twins, (m.twins.as_ref().map_or(String::new(), |t| if t.is_empty() { "None".into() } else { size(t.iter().map(|s| s.spare()).sum()) }), "Exactly the same twice".into())),

@@ -1,7 +1,7 @@
 //! One pass over the disks that answers most questions: what kinds of files there are, which are large, old or new,
 //! and how big each folder is.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Condvar, Mutex};
 
@@ -21,8 +21,15 @@ pub enum Kind {
 pub const KINDS: usize = 7;
 
 pub fn kind_of(name: &str) -> Kind {
-    let e = name.rsplit_once('.').map_or(String::new(), |x| x.1.to_ascii_lowercase());
-    match e.as_str() {
+    // In lower case without a copy: this runs once for every file on the PC.
+    let e = name.rsplit_once('.').map_or("", |x| x.1).as_bytes();
+    let mut low = [0u8; 12];
+    if e.len() > low.len() {
+        return Kind::Other;
+    }
+    low[..e.len()].copy_from_slice(e);
+    low.make_ascii_lowercase();
+    match std::str::from_utf8(&low[..e.len()]).unwrap_or("") {
         "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "heic" | "avif" | "tif" | "tiff" | "raw" | "cr2" | "cr3" | "nef" | "arw" | "dng" | "psd" | "svg" | "ico" => Kind::Image,
         "mp4" | "mkv" | "mov" | "avi" | "wmv" | "webm" | "m4v" | "mpg" | "mpeg" | "ts" | "flv" | "3gp" => Kind::Video,
         "mp3" | "flac" | "wav" | "m4a" | "aac" | "ogg" | "opus" | "wma" | "aiff" => Kind::Audio,
@@ -137,6 +144,19 @@ impl Index {
     pub fn dead(&self, i: usize) -> bool {
         self.files[i].size == 0
     }
+    /// The files at these paths that are still there.
+    pub fn find(&self, paths: &HashSet<&str>) -> Vec<u32> {
+        if paths.is_empty() {
+            return vec![];
+        }
+        let names: HashSet<&str> = paths.iter().map(|p| name_of(p)).collect();
+        (0..self.files.len() as u32)
+            .filter(|&i| {
+                let f = &self.files[i as usize];
+                f.size > 0 && names.contains(self.name(f)) && paths.contains(self.path(f).as_str())
+            })
+            .collect()
+    }
     /// Marks files that are gone, so lists can skip them without another scan.
     pub fn forget(&mut self, ids: &[u32]) {
         for i in ids {
@@ -224,7 +244,7 @@ pub fn build(roots: &[String], home: &str, kept: &[String], count: &AtomicUsize,
         });
         for d in dirs {
             let p = join(r, &d);
-            if inside(home, &p) || SKIP.contains(&d.to_lowercase().as_str()) {
+            if inside(home, &p) || SKIP.iter().any(|s| s.eq_ignore_ascii_case(&d)) {
                 continue; // the home folder is a root of its own
             }
             names.push(p.clone());
@@ -232,8 +252,7 @@ pub fn build(roots: &[String], home: &str, kept: &[String], count: &AtomicUsize,
         }
         jobs.push(Job { path: r.clone(), zone: Zone::Mine, depth: 0, top: u32::MAX });
     }
-    // Half of the processor at most: the disk is what it waits for, and the PC stays quick for everything else.
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get() / 2).clamp(2, 6);
+    let threads = super::threads();
     let shared = Shared { jobs: Mutex::new((jobs, 0)), more: Condvar::new() };
     let locals: Vec<Local> = std::thread::scope(|s| {
         let t: Vec<_> = (0..threads).map(|_| s.spawn(|| work(&shared, home, kept, count, stop, at))).collect();
@@ -269,7 +288,7 @@ pub fn build(roots: &[String], home: &str, kept: &[String], count: &AtomicUsize,
 }
 
 fn zone(name: &str, parent: Zone) -> Zone {
-    if parent == Zone::Apps || name.starts_with('.') || APP_FOLDERS.contains(&name.to_lowercase().as_str()) { Zone::Apps } else { Zone::Mine }
+    if parent == Zone::Apps || name.starts_with('.') || APP_FOLDERS.iter().any(|a| a.eq_ignore_ascii_case(name)) { Zone::Apps } else { Zone::Mine }
 }
 
 fn work(shared: &Shared, home: &str, kept: &[String], count: &AtomicUsize, stop: &AtomicBool, at: i64) -> Local {
@@ -531,10 +550,18 @@ mod tests {
             (0..4).filter(|i| m(*i)).count()
         };
         assert_eq!(["zoo", "émile", "downloads", "nothing", ""].map(find), [1, 1, 2, 0, 4]);
+        let at = x.path(&x.files[0]);
+        assert_eq!(x.find(&HashSet::from([at.as_str(), "C:\\elsewhere\\alpha.exe"])), [0]);
         // Taking a file off twice counts once.
         x.forget(&[0, 0]);
         assert_eq!((x.gone, x.total(Shelf::Large)), (1, (0, 0)));
         check(&x);
+        assert!(x.find(&HashSet::from([at.as_str()])).is_empty(), "it is gone");
+    }
+
+    #[test]
+    fn kinds_whatever_the_case() {
+        assert_eq!(["A.JPG", "b.MsixBundle", "c.tar.gz", "none", "d.averylongextension", "é.é"].map(kind_of), [Kind::Image, Kind::Installer, Kind::Archive, Kind::Other, Kind::Other, Kind::Other]);
     }
 
     /// What a full PC costs. Run by hand: `cargo test --release -- --ignored --nocapture`.

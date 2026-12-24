@@ -322,7 +322,7 @@ impl Painter {
     pub fn present(&self, every: u32) -> Result<bool> {
         let Some(swap) = &self.swap else {
             unsafe { self.d3dc.Flush() };
-            std::thread::sleep(std::time::Duration::from_millis(14));
+            std::thread::sleep(std::time::Duration::from_millis(16 * every as u64));
             return Ok(true);
         };
         let hr = unsafe { swap.Present(every, DXGI_PRESENT(0)) };
@@ -413,6 +413,12 @@ impl Painter {
         if !self.nothing(c) {
             let rr = D2D1_ROUNDED_RECT { rect: boxed(r), radiusX: radius, radiusY: radius };
             unsafe { self.dc.FillRoundedRectangle(&rr, self.ink(c)) };
+        }
+    }
+    pub fn bar_edge(&self, r: Rect, radius: f32, width: f32, c: Color) {
+        if !self.nothing(c) {
+            let rr = D2D1_ROUNDED_RECT { rect: boxed(r), radiusX: radius, radiusY: radius };
+            unsafe { self.dc.DrawRoundedRectangle(&rr, self.ink(c), width, None) };
         }
     }
     pub fn dot(&self, x: f32, y: f32, r: f32, c: Color) {
@@ -1073,7 +1079,7 @@ fn dry() -> bool {
 }
 
 /// Whether the pictures are made in Wine, whose Direct2D has a few gaps. Always false in a release build.
-fn wine() -> bool {
+pub fn wine() -> bool {
     #[cfg(feature = "dev")]
     {
         static W: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

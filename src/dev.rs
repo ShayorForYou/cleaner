@@ -63,6 +63,8 @@ impl Script {
                     "theme" => Key::Theme,
                     "settings" => Key::Settings,
                     "quit" => Key::Quit,
+                    "right" => Key::Right,
+                    "delete" => Key::Delete,
                     _ => Key::Escape,
                 }),
                 "shot" => {
@@ -95,6 +97,26 @@ impl Script {
                     eprintln!("[{}] build ms {} | gap ms {}", rest.join(" "), show(&mut self.times), show(&mut self.gaps));
                     self.times.clear();
                     self.gaps.clear();
+                }
+                // Changes the size of the window in pixels, and says what a point of its outside does.
+                "size" => {
+                    let (w, h) = (n(0) as i32, n(1) as i32);
+                    std::thread::spawn(move || unsafe {
+                        use windows::Win32::UI::WindowsAndMessaging::*;
+                        let _ = SetWindowPos(crate::window::hwnd(), None, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                    });
+                }
+                "hit" => {
+                    let (x, y) = (n(0) as i32, n(1) as i32);
+                    std::thread::spawn(move || unsafe {
+                        use windows::Win32::Foundation::*;
+                        use windows::Win32::UI::WindowsAndMessaging::*;
+                        let mut r = RECT::default();
+                        let _ = GetWindowRect(crate::window::hwnd(), &mut r);
+                        let (px, py) = (if x < 0 { r.right + x } else { r.left + x }, if y < 0 { r.bottom + y } else { r.top + y });
+                        let h = SendMessageW(crate::window::hwnd(), WM_NCHITTEST, None, Some(LPARAM((py << 16 | px & 0xFFFF) as isize)));
+                        eprintln!("[hit {x} {y}] {} in {}x{}", h.0, r.right - r.left, r.bottom - r.top);
+                    });
                 }
                 "quit" => std::process::exit(0),
                 _ => {}

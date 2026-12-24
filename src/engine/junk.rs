@@ -329,6 +329,9 @@ pub struct Progress {
     pub files: AtomicUsize,
     pub failed: AtomicUsize,
     pub stop: AtomicBool,
+    /// Steps done, for work that is not counted in freed bytes, and how much there is in all.
+    pub done: AtomicU64,
+    pub total: AtomicU64,
 }
 
 struct Pass<'a> {
@@ -336,6 +339,10 @@ struct Pass<'a> {
     now: i64,
     /// None only adds up.
     delete: Option<&'a Progress>,
+    /// Collects paths and sizes for a preview.
+    names: Option<Vec<(String, u64, bool)>>,
+    /// How many of them are kept, the largest first.
+    most: usize,
     size: u64,
     files: usize,
 }
@@ -358,6 +365,17 @@ impl Pass<'_> {
         }
         self.size += size;
         self.files += 1;
+        self.note(path, size, false);
+    }
+    fn note(&mut self, path: &str, size: u64, dir: bool) {
+        let most = self.most;
+        if let Some(v) = &mut self.names {
+            v.push((path.into(), size, dir));
+            if v.len() > most * 4 {
+                v.sort_unstable_by_key(|n| std::cmp::Reverse(n.1));
+                v.truncate(most);
+            }
+        }
     }
     fn folder(&mut self, dir: &str, p: &Place, depth: usize) {
         if depth > 60 || self.stopped() || self.keeps(dir) {
@@ -369,11 +387,22 @@ impl Pass<'_> {
             if self.stopped() {
                 return;
             }
-            let path = join(dir, &e.name);
-            if e.link || !wanted(p.only, &e.name) || self.keeps(&path) {
+            if e.link || !wanted(p.only, &e.name) {
                 continue;
             }
             let fresh = p.older > 0 && self.now - e.modified.max(e.created) < p.older;
+            // Adding up needs no path, and there can be a hundred thousand files.
+            if self.delete.is_none() && self.names.is_none() && self.kept.is_empty() && !e.dir {
+                if !fresh {
+                    self.size += if e.cloud { 0 } else { e.size };
+                    self.files += 1;
+                }
+                continue;
+            }
+            let path = join(dir, &e.name);
+            if self.keeps(&path) {
+                continue;
+            }
             if e.dir {
                 if p.only == Only::All {
                     self.folder(&path, p, depth + 1);
@@ -411,13 +440,13 @@ pub fn measure(mut items: Vec<Item>, r: &Roots, kept: &[String]) -> Vec<Item> {
         loop {
             let i = next.fetch_add(1, Relaxed);
             let Some(item) = items.get(i) else { return out };
-            let mut pass = Pass { kept, now: now(), delete: None, size: 0, files: 0 };
+            let mut pass = Pass { kept, now: now(), delete: None, names: None, most: 0, size: 0, files: 0 };
             item.places.iter().for_each(|p| pass.place(p, r));
             out.push((i, pass.size, pass.files));
         }
     };
     let sized: Vec<(usize, u64, usize)> = std::thread::scope(|s| {
-        let threads: Vec<_> = (0..6).map(|_| s.spawn(work)).collect();
+        let threads: Vec<_> = (0..super::threads()).map(|_| s.spawn(work)).collect();
         threads.into_iter().flat_map(|t| t.join().unwrap_or_default()).collect()
     });
     for (i, size, files) in sized {
@@ -427,10 +456,28 @@ pub fn measure(mut items: Vec<Item>, r: &Roots, kept: &[String]) -> Vec<Item> {
     items
 }
 
+/// What [`clean`] would remove for this item, by the same rules: the largest files with their sizes and whether they are
+/// folders, then the size and number of all.
+pub fn contents(item: &Item, r: &Roots, kept: &[String], most: usize) -> (Vec<(String, u64, bool)>, u64, usize) {
+    let mut pass = Pass { kept, now: now(), delete: None, names: Some(vec![]), most, size: 0, files: 0 };
+    for p in &item.places {
+        if item.group != Empty {
+            pass.place(p, r);
+        } else if !pass.keeps(&p.path) {
+            pass.files += 1;
+            pass.note(&p.path, 0, true);
+        }
+    }
+    let mut v = pass.names.unwrap_or_default();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    v.truncate(most);
+    (v, pass.size, pass.files)
+}
+
 /// Removes what the items stand for. Everything is looked at again, so files that changed since are judged afresh.
 pub fn clean(items: &[Item], r: &Roots, kept: &[String], progress: &Progress) {
     for item in items.iter().filter(|i| !i.busy) {
-        let mut pass = Pass { kept, now: now(), delete: Some(progress), size: 0, files: 0 };
+        let mut pass = Pass { kept, now: now(), delete: Some(progress), names: None, most: 0, size: 0, files: 0 };
         for p in &item.places {
             if item.group == Empty {
                 if !pass.keeps(&p.path) && delete_folder(&p.path) {
@@ -642,5 +689,22 @@ mod tests {
         let i = empty_folders(&[e.clone(), parent_of(&f).to_string()]).unwrap();
         clean(&[i], &r, &[], &Progress::default());
         assert!(!exists(&e) && exists(&f));
+    }
+
+    #[test]
+    fn the_preview_lists_exactly_what_a_clean_removes() {
+        let r = sandbox("contents");
+        let old = put(&r.temp, "a\\old.bin", 50, 3);
+        let small = put(&r.temp, "small.bin", 5, 3);
+        let kept = put(&r.temp, "keep\\mine.bin", 70, 3);
+        let fresh = put(&r.temp, "fresh.bin", 90, 0);
+        let keep = vec![parent_of(&kept).to_string()];
+        let item = Item::new(Temp, "t", vec![aged(r.temp.clone(), 1)]);
+        let (v, size, n) = contents(&item, &r, &keep, 10);
+        assert_eq!((v.iter().map(|x| x.0.clone()).collect::<Vec<_>>(), size, n), (vec![old.clone(), small.clone()], 55, 2));
+        assert_eq!(contents(&item, &r, &keep, 1).0.len(), 1);
+        assert!([&old, &small, &kept, &fresh].iter().all(|p| fs::metadata(p).is_ok()), "looking removes nothing");
+        clean(&[item], &r, &keep, &Progress::default());
+        assert_eq!([&old, &small, &kept, &fresh].map(|p| fs::metadata(p).is_ok()), [false, false, true, true]);
     }
 }
