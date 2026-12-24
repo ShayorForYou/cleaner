@@ -1,8 +1,10 @@
 //! Settings.
 
 use crate::app::{App, Page};
-use crate::engine::files::name_of;
+use crate::engine::files::{self, name_of};
 use crate::engine::store::Every;
+use crate::engine::update::{self, State};
+use crate::engine::{calendar, win};
 use crate::gfx::*;
 use crate::ui::kit::*;
 use crate::ui::theme::*;
@@ -20,7 +22,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, a: Rect) {
     let kept = app.model.settings.kept.clone();
     let auto_h = 116.0 + 3.0 * line;
     let kept_h = 122.0 + kept.len() as f32 * 48.0;
-    let (left, right) = (auto_h + 40.0 + 142.0, 40.0 + 2.0 * line + 40.0 + kept_h);
+    let (left, right) = (auto_h + 40.0 + 142.0, VERSION + 40.0 + 40.0 + 2.0 * line + 40.0 + kept_h);
     let tall = if narrow { left + 40.0 + right } else { left.max(right) };
     let content = tall + 100.0;
     app.scrolled(ui, Page::Settings.key(), view, content, |app, ui, dy| {
@@ -72,10 +74,13 @@ pub fn draw(app: &mut App, ui: &mut Ui, a: Rect) {
             }
             ui.p.label("Motion follows the animation setting of Windows.", META, rect(t.x, t.y + 94.0, t.w, 20.0), Align::Center, c.muted);
         });
-        // Running
+        // The program itself
         let (x, top) = if narrow { (b.x, y + left + 40.0) } else { (b.x + w + gap, y) };
+        ui.enter(2, 26.0, |ui| version(app, ui, rect(x, top, w, VERSION)));
+        let top = top + VERSION + 40.0;
+        // Running
         let q = rect(x, top, w, 40.0 + 2.0 * line);
-        ui.enter(2, 26.0, |ui| {
+        ui.enter(3, 26.0, |ui| {
             ui.panel(q, "Running");
             let s = app.model.settings.clone();
             for (i, (title, note, on)) in [("Start with Windows", "Without opening a window", s.startup), ("Stay in the tray", "Closing the window keeps it ready", s.tray)].into_iter().enumerate() {
@@ -113,9 +118,84 @@ pub fn draw(app: &mut App, ui: &mut Ui, a: Rect) {
             }
         });
         ui.enter(6, 26.0, |ui| {
-            ui.p.label("Cleaner never goes online. Settings and history stay in your AppData folder.", META, rect(b.x, y + tall + 28.0, b.w, 20.0), Align::Center, c.muted)
+            ui.p.label("Only the look for new versions goes online. Settings and history stay in your AppData folder.", META, rect(b.x, y + tall + 28.0, b.w, 20.0), Align::Center, c.muted)
         });
     });
+}
+
+const VERSION: f32 = 168.0;
+
+/// The mark, the version, and everything about newer ones.
+fn version(app: &mut App, ui: &mut Ui, r: Rect) {
+    let c = ui.c();
+    ui.panel(r, "Version");
+    let state = app.model.update.clone();
+    let at_work = matches!(state, State::Checking | State::Loading(..) | State::Starting(_));
+    ui.mark(id("version mark", 0), rect(r.x + 22.0, r.y + 30.0, 48.0, 48.0), at_work);
+    let (note, button) = match &state {
+        State::Idle if app.model.settings.last_look > 0 => {
+            (format!("Last look  ·  {}", calendar::ago(app.model.settings.last_look, files::now(), app.model.offset)), "Look for updates")
+        }
+        State::Idle => ("Not looked for a newer one yet".to_string(), "Look for updates"),
+        State::Checking => ("Looking for a new version".into(), ""),
+        State::Current => ("This is the newest version".into(), "Look again"),
+        State::Found(v) => (format!("Version {v} is there"), "Update"),
+        State::Loading(v, a) => (format!("Fetching {v}  ·  {:.0}%", a.part().min(1.0) * 100.0), ""),
+        State::Ready(v, _) => (format!("Version {v} is ready"), "Restart"),
+        State::Starting(v) => (format!("Back in a moment as {v}"), ""),
+        State::Failed(e) => (e.to_string(), "Try again"),
+    };
+    let mut end = r.right() - 20.0;
+    if !button.is_empty() {
+        end -= ui.small_width(button);
+        let strong = matches!(state, State::Found(_) | State::Ready(..));
+        if ui.small_button(id("version do", 0), end, r.y + 54.0, button, strong).0 {
+            match state {
+                State::Found(_) => {
+                    app.model.now = true;
+                    app.model.fetch_update();
+                }
+                State::Ready(..) => app.update(false),
+                _ => app.model.look_for_update(true),
+            }
+        }
+        end -= 8.0;
+    }
+    if let State::Found(v) | State::Ready(v, _) = &app.model.update.clone() {
+        let nw = ui.small_width("What's new");
+        // In a narrow column the version matters more.
+        if end - nw - r.x > 230.0 {
+            end -= nw;
+            if ui.small_button(id("version news", 0), end, r.y + 54.0, "What's new", false).0 {
+                win::open(&update::page(v));
+            }
+            end -= 8.0;
+        }
+    }
+    let tw = end - r.x - 86.0;
+    ui.p.label(concat!("Cleaner ", env!("CARGO_PKG_VERSION")), TITLE, rect(r.x + 84.0, r.y + 32.0, tw, 22.0), Align::Left, c.ink);
+    if at_work {
+        // The numbers in it change too often to roll.
+        ui.p.label(&note, META, rect(r.x + 84.0, r.y + 55.0, tw, 18.0), Align::Left, c.muted);
+    } else {
+        ui.rolling_label(id("version note", 0), &note, META, rect(r.x + 84.0, r.y + 55.0, tw, 18.0), Align::Left, c.muted);
+    }
+    if let State::Loading(_, a) = &app.model.update {
+        let bar = rect(r.x + 84.0, r.y + 80.0, r.w - 104.0, 3.0);
+        ui.p.bar(bar, 1.5, c.hair);
+        let f = ui.follow(id("version part", 0), a.part().min(1.0));
+        ui.p.bar(rect(bar.x, bar.y, (bar.w * f).max(3.0), bar.h), 1.5, c.accent_line);
+        ui.wake_in(0.1);
+    }
+    let on = app.model.settings.update;
+    if option(ui, id("version auto", 0), rect(r.x + 8.0, r.y + 94.0, r.w - 16.0, 62.0), "Update by itself", "Looks once a day at the releases on GitHub", on) {
+        app.model.settings.update = !on;
+        app.model.settings.save();
+        if !on {
+            app.model.now = false;
+            app.model.fetch_update();
+        }
+    }
 }
 
 fn option(ui: &mut Ui, k: Id, r: Rect, title: &str, note: &str, on: bool) -> bool {

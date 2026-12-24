@@ -10,6 +10,7 @@ use crate::engine::store::{self, Clean, Every, Settings};
 use crate::engine::suggest::{Facts, Suggestion, suggest};
 use crate::engine::tasks::{Job, Kind, Outcome, Queue};
 use crate::engine::twins::{self, Set};
+use crate::engine::update::{self, Amount, State};
 use crate::engine::{calendar, files, win, *};
 use crate::ui::charts::Bucket;
 
@@ -38,6 +39,8 @@ pub enum Said {
     Text(String),
     /// Files went to the Recycle Bin.
     Binned(usize, u64),
+    /// The new version waits for this one to end.
+    Replaced,
 }
 
 /// Range, day, index and history.
@@ -72,6 +75,11 @@ pub struct Model {
     /// The preview that came in last, and the number of the one asked for last.
     pub looked: Option<(u64, Arc<peek::Seen>)>,
     asked: u64,
+    pub update: State,
+    /// Someone pressed the button and wants to see the new version, not hear of it later.
+    pub now: bool,
+    /// Without the internet it tries again an hour later.
+    look_again: i64,
     pub scanning: bool,
     /// Someone asked for duplicates while the index was not there yet.
     want_twins: bool,
@@ -87,7 +95,7 @@ impl Model {
     pub fn new() -> Model {
         #[cfg(feature = "dev")]
         if sample() {
-            let settings = Settings { welcomed: std::env::var_os("CLEANER_WELCOME").is_none(), theme: std::env::var("CLEANER_THEME").ok().and_then(|t| t.parse().ok()).unwrap_or(0), place: std::env::var("CLEANER_PLACE").ok().and_then(|p| p.split(' ').filter_map(|n| n.parse().ok()).collect::<Vec<i32>>().try_into().ok()), ..Default::default() };
+            let settings = Settings { version: update::NOW.into(), welcomed: std::env::var_os("CLEANER_WELCOME").is_none(), theme: std::env::var("CLEANER_THEME").ok().and_then(|t| t.parse().ok()).unwrap_or(0), place: std::env::var("CLEANER_PLACE").ok().and_then(|p| p.split(' ').filter_map(|n| n.parse().ok()).collect::<Vec<i32>>().try_into().ok()), ..Default::default() };
             return Model { settings, history: sample::history(), drives: sample::drives(), bin: (1360 << 20, 41), ..Default::default() };
         }
         let settings = Settings::load();
@@ -167,6 +175,49 @@ impl Model {
     /// The program ends.
     pub fn stop_all(&mut self) {
         self.tasks.stop_all(|_| true);
+    }
+
+    // ── new versions of Cleaner ──
+
+    pub fn look_for_update(&mut self, asked: bool) {
+        if !matches!(self.update, State::Idle | State::Current | State::Failed(_)) {
+            return;
+        }
+        self.now = asked;
+        self.update = State::Checking;
+        self.look_again = files::now() + 3600;
+        #[cfg(feature = "dev")]
+        if sample() && std::env::var_os("CLEANER_UPDATE").is_none() {
+            return work(|| {
+                pretend(&Default::default(), 700, |_| {});
+                tell(News::Latest(Ok(std::env::var("CLEANER_LATEST").ok())));
+            });
+        }
+        work(|| tell(News::Latest(update::look())));
+    }
+    pub fn fetch_update(&mut self) {
+        let State::Found(v) = &self.update else { return };
+        let (v, a) = (v.clone(), Arc::new(Amount::default()));
+        self.update = State::Loading(v.clone(), a.clone());
+        #[cfg(feature = "dev")]
+        if sample() && std::env::var_os("CLEANER_UPDATE").is_none() {
+            a.total.store(1 << 20, Relaxed);
+            return work(move || {
+                pretend(&Default::default(), 2500, |n| {
+                    a.done.fetch_add((1 << 20) / n, Relaxed);
+                });
+                tell(News::Fetched(Ok(Default::default())));
+            });
+        }
+        work(move || tell(News::Fetched(update::fetch(&v, &a))));
+    }
+    /// Closes this version and opens the new one.
+    pub fn install_update(&mut self, hidden: bool) {
+        let State::Ready(v, p) = &self.update else { return };
+        let p = p.clone();
+        self.update = State::Starting(v.clone());
+        self.settings.save();
+        work(move || tell(News::Replaced(update::install(&p, hidden))));
     }
 
     // ── scanning ──
@@ -435,6 +486,9 @@ impl Model {
     }
     /// Once a minute.
     pub fn chores(&mut self) {
+        if self.settings.look_due(files::now()) && files::now() > self.look_again {
+            self.look_for_update(false);
+        }
         if self.settings.due(files::now(), self.free_part()) && !self.tasks.removing() && !win::busy_screen() {
             self.clean_quietly(false);
         } else if self.settings.when_low {
@@ -629,6 +683,39 @@ impl Model {
                     // A slow one may come in after the next was asked for.
                     if id == self.asked {
                         self.looked = Some((id, Arc::from(s)));
+                    }
+                    continue;
+                }
+                News::Latest(r) => {
+                    if r.is_ok() {
+                        self.settings.last_look = files::now();
+                        self.settings.save();
+                    }
+                    self.update = match r {
+                        Ok(Some(v)) => State::Found(v),
+                        Ok(None) => State::Current,
+                        // Nobody asked, so nobody has to know.
+                        Err(()) if !self.now => State::Idle,
+                        Err(()) => State::Failed("GitHub cannot be reached right now"),
+                    };
+                    if self.settings.update {
+                        self.fetch_update();
+                    }
+                    continue;
+                }
+                News::Fetched(r) => {
+                    let State::Loading(v, _) = &self.update else { continue };
+                    self.update = match r {
+                        Ok(p) => State::Ready(v.clone(), p),
+                        Err(_) if !self.now => State::Idle,
+                        Err(e) => State::Failed(e),
+                    };
+                    continue;
+                }
+                News::Replaced(r) => {
+                    match r {
+                        Ok(_) => self.said.push(Said::Replaced),
+                        Err(e) => self.update = State::Failed(e),
                     }
                     continue;
                 }

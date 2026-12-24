@@ -12,6 +12,7 @@ pub mod store;
 pub mod suggest;
 pub mod tasks;
 pub mod twins;
+pub mod update;
 pub mod win;
 
 use std::sync::Mutex;
@@ -86,6 +87,11 @@ pub enum News {
     Keep(String),
     /// A preview, and the number it was asked for with.
     Looked(u64, Box<peek::Seen>),
+    /// The newer version there is, if any.
+    Latest(Result<Option<String>, ()>),
+    Fetched(Result<update::Package, &'static str>),
+    /// The new version is in place and waits for this one to end, or why it is not.
+    Replaced(Result<bool, &'static str>),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

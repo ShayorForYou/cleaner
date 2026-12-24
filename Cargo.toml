@@ -1,6 +1,6 @@
 [package]
 name = "cleaner"
-version = "1.0.1"
+version = "1.1.0"
 edition = "2024"
 description = "Room for what matters: a calm, fast cleaner for Windows."
 publish = false
@@ -31,8 +31,10 @@ features = [
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Imaging",
+    "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_DataExchange",

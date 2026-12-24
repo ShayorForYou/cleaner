@@ -5,7 +5,7 @@
 # Cleaner
 
 **Room for what matters: a calm, fast cleaner for Windows 10 and 11.**<br>
-One small program, nothing to set up, and it never goes online.
+One small program, nothing to set up, and it keeps itself up to date.
 
 [Download](../../releases/latest) · [What's new](CHANGELOG.md) · [![CI](https://github.com/ShayorForYou/cleaner/actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
 
@@ -48,6 +48,8 @@ One small program, nothing to set up, and it never goes online.
 
 **In the background.** Press *Hide* and a clean goes on in a ribbon at the top while you use the rest of the program. Ask for more and it lines up: one thing is removed and one is read at the same time, never more, so the PC stays quick.
 
+**Updates.** *Settings › Version* shows the version and looks for a new one. Cleaner can also do that by itself once a day: it fetches the new version, compares it with the checksum of the release, and installs it while it waits in the tray. With the window open it only shows *Update* in the title bar and leaves the moment to you.
+
 ## What it never does
 
 - It only cleans places from a fixed list. Your Desktop, Documents, Downloads, Pictures, Music, Videos and OneDrive are never part of a clean.
@@ -55,7 +57,7 @@ One small program, nothing to set up, and it never goes online.
 - It leaves temporary files alone until they are a day old, and skips the cache of a browser or app that is running.
 - It does not touch passwords, cookies or browsing history, and it has no "registry cleaner".
 - It asks for administrator rights only for the *Windows leftovers* and for startup entries that belong to everyone on the PC.
-- It has no network code, ads or tracking.
+- It has no ads and no tracking. The only thing it does online is to look at the releases on this page once a day, and it sends nothing about you or your PC. Switch that off under *Settings › Version* and it never goes online by itself.
 
 Folders you add under *Settings › Never touch* are neither cleaned nor listed.
 

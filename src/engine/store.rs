@@ -57,6 +57,11 @@ pub struct Settings {
     pub later: Vec<(String, i64)>,
     pub place: Option<[i32; 5]>,
     pub welcomed: bool,
+    /// Look for new versions once a day and install them.
+    pub update: bool,
+    pub last_look: i64,
+    /// The version that ran last.
+    pub version: String,
 }
 
 impl Default for Settings {
@@ -64,7 +69,7 @@ impl Default for Settings {
         // Automatic cleaning is offered on the first start; nothing is removed before someone says yes.
         Settings {
             theme: 0, every: Every::Off, when_low: false, old_bin: false, tell: true, startup: false, tray: false, kept: vec![], last_auto: 0, later: vec![],
-            place: None, welcomed: false,
+            place: None, welcomed: false, update: true, last_look: 0, version: String::new(),
         }
     }
 }
@@ -84,6 +89,9 @@ impl Settings {
                 "startup" => s.startup = on,
                 "tray" => s.tray = on,
                 "welcomed" => s.welcomed = on,
+                "update" => s.update = on,
+                "last_look" => s.last_look = v.parse().unwrap_or(0),
+                "version" => s.version = v.into(),
                 "last_auto" => s.last_auto = v.parse().unwrap_or(0),
                 "keep" if !v.is_empty() => s.kept.push(v.into()),
                 "later" => {
@@ -105,8 +113,9 @@ impl Settings {
     pub fn text(&self) -> String {
         let b = |v: bool| v as u8;
         let mut t = format!(
-            "theme={}\nevery={}\nwhen_low={}\nold_bin={}\ntell={}\nstartup={}\ntray={}\nwelcomed={}\nlast_auto={}\n",
-            self.theme, self.every as usize, b(self.when_low), b(self.old_bin), b(self.tell), b(self.startup), b(self.tray), b(self.welcomed), self.last_auto
+            "theme={}\nevery={}\nwhen_low={}\nold_bin={}\ntell={}\nstartup={}\ntray={}\nwelcomed={}\nlast_auto={}\nupdate={}\nlast_look={}\nversion={}\n",
+            self.theme, self.every as usize, b(self.when_low), b(self.old_bin), b(self.tell), b(self.startup), b(self.tray), b(self.welcomed), self.last_auto,
+            b(self.update), self.last_look, self.version
         );
         self.kept.iter().for_each(|k| t += &format!("keep={k}\n"));
         self.later.iter().filter(|l| l.1 > now()).for_each(|(n, u)| t += &format!("later={u} {n}\n"));
@@ -120,6 +129,10 @@ impl Settings {
     }
     pub fn save(&self) {
         write("settings.txt", &self.text());
+    }
+    /// Whether it is time to look for a new version.
+    pub fn look_due(&self, now: i64) -> bool {
+        self.update && self.welcomed && !(0..DAY).contains(&(now - self.last_look))
     }
     /// Whether it is time for an automatic clean. `free` is the free part of the system drive, 0 to 1.
     pub fn due(&self, now: i64, free: f32) -> bool {
@@ -164,7 +177,7 @@ mod tests {
     fn settings_survive_a_round_trip() {
         let s = Settings {
             theme: 2, every: Every::Month, when_low: true, old_bin: true, tell: false, startup: true, tray: true, kept: vec!["D:\\Work = mine\\x".into(), "C:\\a b".into()],
-            last_auto: 77, later: vec![("old downloads".into(), now() + 500)], place: Some([-8, 0, 900, 700, 1]), welcomed: true,
+            last_auto: 77, later: vec![("old downloads".into(), now() + 500)], place: Some([-8, 0, 900, 700, 1]), welcomed: true, update: false, last_look: 88, version: "1.2.3".into(),
         };
         assert_eq!(Settings::parse(&s.text()), s);
     }
@@ -172,6 +185,13 @@ mod tests {
     fn nonsense_does_no_harm() {
         assert_eq!(Settings::parse("theme=99\nevery=x\nplace=1 2\nfoo\n=\nkeep=\n"), Settings { theme: 2, ..Default::default() });
         assert_eq!(parse_history("1 2 3 1\nbad\n4 5\n").len(), 1);
+    }
+    #[test]
+    fn new_versions_are_looked_for_once_a_day() {
+        let mut s = Settings { welcomed: true, last_look: 10 * DAY, ..Default::default() };
+        assert!(s.look_due(11 * DAY) && s.look_due(9 * DAY) && !s.look_due(10 * DAY + 5));
+        s.update = false;
+        assert!(!s.look_due(90 * DAY));
     }
     #[test]
     fn automatic_cleaning_comes_due() {

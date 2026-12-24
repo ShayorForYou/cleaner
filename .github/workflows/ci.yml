@@ -137,6 +137,12 @@ jobs:
           $b = [System.Drawing.Bitmap]::new($s.Width, $s.Height)
           [System.Drawing.Graphics]::FromImage($b).CopyFromScreen(0, 0, 0, 0, $b.Size)
           $b.Save("$PWD\screen.png")
+          # An update installs over the running program and opens it again.
+          Start-Process dist\Cleaner-Setup-x64.exe "/S /OPEN /D=$home_" -Wait
+          Start-Sleep 5
+          if (-not $app.HasExited) { throw "the old Cleaner still runs after an update" }
+          $app = Get-Process Cleaner
+          if ($app.Path -ne "$home_\Cleaner.exe") { throw "Cleaner did not come back after an update" }
           Start-Process "$home_\Uninstall.exe" /S -Wait
           foreach ($i in 1..20) { if (Test-Path $home_) { Start-Sleep 1 } }
           if (Test-Path $home_) { throw "the uninstaller left $home_ behind" }

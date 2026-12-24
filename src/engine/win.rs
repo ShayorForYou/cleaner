@@ -257,6 +257,15 @@ fn shell(verb: PCWSTR, file: &str, args: &str) -> bool {
 pub fn open(path: &str) {
     shell(w!("open"), path, "");
 }
+/// Waits until a program has ended, but not for ever.
+pub fn wait_for(id: u32) {
+    unsafe {
+        if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, id) {
+            WaitForSingleObject(h, 15_000);
+            let _ = CloseHandle(h);
+        }
+    }
+}
 /// Shows a file in Explorer.
 pub fn reveal(path: &str) {
     shell(w!("open"), "explorer.exe", &format!("/select,\"{path}\""));

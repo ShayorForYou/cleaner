@@ -1,7 +1,8 @@
 # Changelog
 
-## [Unreleased]
+## [1.1.0]
 
+- Updates from inside the program: *Settings › Version* shows the version, looks for a new one and installs it. By itself it looks once a day; that can be switched off. Every download is compared with the checksum of its release.
 - The window can be made much smaller, down to 660 by 540, and every edge and corner can be gripped. Screens rearrange themselves in narrow and low windows.
 - Round window corners, also where Windows does not make them itself.
 - Work goes on in the background: *Hide* moves a clean into a ribbon at the top that shows how far it is. Pressed, it lists everything that runs or waits, with a way to stop each.

@@ -50,8 +50,6 @@ struct Line {
 const H: f32 = 34.0;
 const LINE: f32 = 64.0;
 const STAY: f64 = 4.0;
-/// What the buttons at the right end of the strip take.
-const CAPTION: f32 = 242.0;
 
 fn line(t: &Task) -> Line {
     let p = &t.progress;
@@ -147,9 +145,9 @@ pub fn draw(app: &mut App, ui: &mut Ui, w: f32) {
     let tail = if look.tail.is_empty() { 0.0 } else { 40.0 };
     let arrow = if lines.is_empty() { 0.0 } else { 22.0 };
     let tw = ui.p.measure(&look.text, META).0;
-    let wish = (tw + tail + mw + arrow + 62.0).clamp(if look.done { 120.0 } else { 210.0 }, (w - CAPTION - 14.0).min(380.0));
+    let wish = (tw + tail + mw + arrow + 62.0).clamp(if look.done { 120.0 } else { 210.0 }, (w - app.strip - 14.0).min(380.0));
     let pw = ui.spring(id("ribbon width", 0), wish, SOFT);
-    let r = rect((w / 2.0).min(w - CAPTION - pw / 2.0).max(14.0 + pw / 2.0) - pw / 2.0, 6.0 - 48.0 * (1.0 - t), pw, H);
+    let r = rect((w / 2.0).min(w - app.strip - pw / 2.0).max(14.0 + pw / 2.0) - pw / 2.0, 6.0 - 48.0 * (1.0 - t), pw, H);
     let k = id("ribbon body", 0);
     let p = ui.press(k, r, H / 2.0, 0.97);
     ui.tile(r, radius::PILL, c.tile, 10.0);
@@ -212,7 +210,7 @@ fn unrolled(app: &mut App, ui: &mut Ui, lines: &[Line], w: f32, o: f32) {
     }
     let shown = &lines[..lines.len().min(6)];
     let pw = 392.0f32.min(w - 28.0);
-    let x = (w / 2.0).min(w - CAPTION - 105.0) - pw / 2.0;
+    let x = (w / 2.0).min(w - app.strip - 105.0) - pw / 2.0;
     let r = rect(x.clamp(14.0, w - pw - 14.0), 6.0 + H + 8.0, pw, shown.len() as f32 * LINE + 16.0);
     let live = ui.live;
     ui.live &= app.ribbon.open;

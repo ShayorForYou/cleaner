@@ -49,6 +49,12 @@ fn main() {
     }
 
     std::panic::set_hook(Box::new(|p| log(&format!("stopped: {p}"))));
+    // After an update the old version needs a moment to leave.
+    let mut first = first;
+    if first == "--after" {
+        engine::win::wait_for(args.get(1).and_then(|p| p.parse().ok()).unwrap_or(0));
+        first = args.get(2).map_or("", |s| s.as_str());
+    }
     // One Cleaner is enough: a second start brings the first one to the front.
     let lock = unsafe { CreateMutexW(None, false, w!("Local\\Cleaner")) };
     let second = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
@@ -66,6 +72,7 @@ fn main() {
         }
         return;
     }
+    engine::work(engine::update::tidy);
     if let Err(e) = window::run(app::App::new(), first == "--background") {
         log(&format!("window: {e}"));
     }

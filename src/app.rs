@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use crate::engine::index::Shelf;
 use crate::engine::store::Every;
 use crate::engine::suggest::{Do, Suggestion};
+use crate::engine::update::{self, State};
 use crate::engine::{Done, win};
 use crate::gfx::*;
 use crate::model::{Model, Said};
@@ -95,6 +96,8 @@ pub enum Act {
     Recycle(Vec<u32>),
     Uninstall(String),
     OpenBin,
+    /// The page about a version.
+    News(String),
     /// End the program although it is still at work.
     Quit,
 }
@@ -173,6 +176,8 @@ pub struct App {
     pub preview: Option<screens::preview::Preview>,
     /// The person knows that work is stopped by quitting.
     leave: bool,
+    /// What the buttons at the right end of the strip take.
+    pub strip: f32,
     /// The window is on the screen and not in the tray.
     shown: bool,
     dark: bool,
@@ -209,11 +214,20 @@ impl App {
         let model = Model::new();
         let mut a = App {
             asks: vec![], maximise_button: Rect::default(), notice: None, page: Page::Home, back: vec![], old: None, slot: 0,
-            sheet: (!model.settings.welcomed).then_some(Sheet::Welcome), last_sheet: None, toast: None, ribbon: Default::default(), preview: None, leave: false, shown: false, dark: false, spread: None, theme_from: None, fresh: true, splash: Some(0.0), drawn: 0.0,
+            sheet: (!model.settings.welcomed).then_some(Sheet::Welcome), last_sheet: None, toast: None, ribbon: Default::default(), preview: None, leave: false, strip: 242.0, shown: false, dark: false, spread: None, theme_from: None, fresh: true, splash: Some(0.0), drawn: 0.0,
             scrolls: HashMap::new(), leaving: None, unfolded: HashSet::new(), files: Default::default(), chosen: HashSet::new(), apps_field: Field::default(),
             apps_sort: 0, apps_until: 0.0, apps_next: 0.0, range: 0, at: 6, sums: HashMap::new(), pictures: HashMap::new(), pictures_of: 0, loads: vec![], model,
         };
         a.dark = a.wants_dark();
+        let s = &mut a.model.settings;
+        if s.version != update::NOW {
+            let new = s.welcomed;
+            s.version = update::NOW.into();
+            if new {
+                s.save();
+                a.say(concat!("Welcome to Cleaner ", env!("CARGO_PKG_VERSION")).into(), Some(("What's new", Act::News(update::NOW.into()))));
+            }
+        }
         // Pictures of the other screens do not wait for it.
         #[cfg(feature = "dev")]
         if std::env::var_os("CLEANER_OFFSCREEN").is_some() && std::env::var_os("CLEANER_SPLASH").is_none() {
@@ -261,8 +275,19 @@ impl App {
     pub fn wants_tray(&self) -> bool {
         self.model.settings.tray
     }
-    pub fn chores(&mut self, _shown: bool) {
+    pub fn chores(&mut self, shown: bool) {
         self.model.chores();
+        // Nobody is looking, so nobody is interrupted.
+        if !shown && self.model.settings.update && matches!(self.model.update, State::Ready(..)) && self.model.tasks.all().is_empty() && !win::busy_screen() {
+            self.update(true);
+        }
+    }
+    /// Closes this version and opens the new one, but never in the middle of something.
+    pub fn update(&mut self, hidden: bool) {
+        if self.model.tasks.removing() {
+            return self.say("As soon as nothing is being removed".into(), None);
+        }
+        self.model.install_update(hidden);
     }
     pub fn receive(&mut self) {
         let had = (self.model.index.as_ref().map(|x| x.at), self.model.load.as_ref().map(|l| l.cpu));
@@ -290,6 +315,10 @@ impl App {
         for s in std::mem::take(&mut self.model.said) {
             match s {
                 Said::Text(t) => self.say(t, None),
+                Said::Replaced => {
+                    self.leave = true;
+                    self.asks.push(Ask::Quit);
+                }
                 Said::Binned(n, b) => {
                     self.say(format!("{} in the Recycle Bin  ·  {}", count(n, "file"), size(b)), Some(("Open", Act::OpenBin)));
                 }
@@ -427,6 +456,7 @@ impl App {
                 }
             }
             Act::OpenBin => win::open_bin(),
+            Act::News(v) => win::open(&update::page(&v)),
             Act::Quit => {
                 self.leave = true;
                 self.asks.push(Ask::Quit);
@@ -761,6 +791,29 @@ impl App {
         if ui.release(p) {
             self.go(ui, Page::Settings);
         }
+        // A new version is there. The settings tell about it themselves.
+        let v = match &self.model.update {
+            State::Found(v) | State::Ready(v, _) if self.page != Page::Settings => Some(v.clone()),
+            _ => None,
+        };
+        let t = ui.spring_from(id("update", 0), 0.0, if v.is_some() { 1.0 } else { 0.0 }, SOFT);
+        if t > 0.01 {
+            let bw = ui.small_width("Update");
+            x -= (bw + 6.0) * t.min(1.0);
+            let r = rect(x, 6.0, bw, 28.0);
+            ui.faded(t, |ui| {
+                let p = ui.press(id("update", 1), r, radius::PILL, 0.93);
+                ui.p.slab(r, radius::PILL, mix(c.accent, 0xFFFF_FFFF, 0.22 * p.hover));
+                ui.p.label("Update", META, r, Align::Center, ON_ACCENT);
+                if let Some(v) = &v {
+                    ui.hint(&p, &format!("Cleaner {v} is there"));
+                }
+                if ui.release(p) {
+                    self.go(ui, Page::Settings);
+                }
+            });
+        }
+        self.strip = w - x + 12.0;
     }
 
     fn draw_toast(&mut self, ui: &mut Ui, w: f32, h: f32) {
@@ -860,7 +913,7 @@ impl App {
         for (i, (icon, a, b)) in [
             (icons::SHIELD, "Nothing of yours is touched", "Only leftovers from a fixed list of places"),
             (icons::TRASH, "Files you remove can come back", "They go to the Recycle Bin first"),
-            (icons::GLOBE, "Everything stays on this PC", "No account, no ads, no internet"),
+            (icons::GLOBE, "Everything stays on this PC", "No account, no ads, no tracking"),
         ]
         .into_iter()
         .enumerate()

@@ -109,6 +109,19 @@ Section "${APP}"
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoRepair" 1
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   WriteRegDWORD HKCU "${UNINST_KEY}" "EstimatedSize" $0
+
+  ; Cleaner updates itself with /S and one of these, and wants to be open again afterwards, as it was.
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/OPEN" $1
+  ${IfNot} ${Errors}
+    Exec '"$INSTDIR\${EXE_NAME}"'
+  ${EndIf}
+  ClearErrors
+  ${GetOptions} $0 "/TRAY" $1
+  ${IfNot} ${Errors}
+    Exec '"$INSTDIR\${EXE_NAME}" --background'
+  ${EndIf}
 SectionEnd
 
 Function un.onInit
