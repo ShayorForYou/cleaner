@@ -47,8 +47,8 @@ struct Line {
     stop: bool,
 }
 
-const H: f32 = 34.0;
-const LINE: f32 = 64.0;
+const H: f32 = 28.0;
+const LINE: f32 = 50.0;
 const STAY: f64 = 4.0;
 
 fn line(t: &Task) -> Line {
@@ -141,13 +141,13 @@ pub fn draw(app: &mut App, ui: &mut Ui, w: f32) {
 
     // The ribbon
     let more = if lines.len() > 1 && !look.done { format!("+{}", lines.len() - 1) } else { String::new() };
-    let mw = if more.is_empty() { 0.0 } else { ui.p.measure(&more, META).0 + 22.0 };
-    let tail = if look.tail.is_empty() { 0.0 } else { 40.0 };
-    let arrow = if lines.is_empty() { 0.0 } else { 22.0 };
+    let mw = if more.is_empty() { 0.0 } else { ui.p.measure(&more, META).0 + 20.0 };
+    let tail = if look.tail.is_empty() { 0.0 } else { 36.0 };
+    let arrow = if lines.is_empty() { 0.0 } else { 18.0 };
     let tw = ui.p.measure(&look.text, META).0;
-    let wish = (tw + tail + mw + arrow + 62.0).clamp(if look.done { 120.0 } else { 210.0 }, (w - app.strip - 14.0).min(380.0));
+    let wish = (tw + tail + mw + arrow + 52.0).clamp(if look.done { 110.0 } else { 180.0 }, (w - app.strip - 130.0).min(340.0));
     let pw = ui.spring(id("ribbon width", 0), wish, SOFT);
-    let r = rect((w / 2.0).min(w - app.strip - pw / 2.0).max(14.0 + pw / 2.0) - pw / 2.0, 6.0 - 48.0 * (1.0 - t), pw, H);
+    let r = rect((w / 2.0).min(w - app.strip - pw / 2.0).max(14.0 + pw / 2.0) - pw / 2.0, 4.0 - 40.0 * (1.0 - t), pw, H);
     let k = id("ribbon body", 0);
     let p = ui.press(k, r, H / 2.0, 0.97);
     ui.tile(r, radius::PILL, c.tile, 10.0);
@@ -170,27 +170,27 @@ pub fn draw(app: &mut App, ui: &mut Ui, w: f32) {
         ui.wake_in(0.25);
     }
     ui.p.slab(r, radius::PILL, fade(c.ink, 0.04 * p.hover));
-    let ir = rect(r.x + 9.0, r.cy() - 10.0, 20.0, 20.0);
+    let ir = rect(r.x + 7.0, r.cy() - 9.0, 18.0, 18.0);
     if look.done {
-        ui.p.dot(ir.cx(), ir.cy(), 9.0, c.accent);
-        ui.icon(icons::CHECK, ir, 13.0, ON_ACCENT);
+        ui.p.dot(ir.cx(), ir.cy(), 8.0, c.accent);
+        ui.icon(icons::CHECK, ir, 11.0, ON_ACCENT);
     } else {
-        ui.icon(look.icon, ir, 17.0, c.ink);
+        ui.icon(look.icon, ir, 14.0, c.ink);
     }
-    let end = r.right() - 14.0 - arrow;
-    ui.rolling_label(id("ribbon text", 0), &look.text, META, rect(r.x + 36.0, r.y, end - mw - tail - r.x - 36.0, r.h), Align::Left, c.ink);
+    let end = r.right() - 12.0 - arrow;
+    ui.rolling_label(id("ribbon text", 0), &look.text, META, rect(r.x + 30.0, r.y, end - mw - tail - r.x - 30.0, r.h), Align::Left, c.ink);
     if tail > 0.0 {
-        ui.p.label(&look.tail, META, rect(end - mw - 40.0, r.y, 38.0, r.h), Align::Right, c.ink);
+        ui.p.label(&look.tail, META, rect(end - mw - 36.0, r.y, 34.0, r.h), Align::Right, c.ink);
     }
     if mw > 0.0 {
-        let q = rect(end - mw + 8.0, r.cy() - 10.0, mw - 8.0, 20.0);
+        let q = rect(end - mw + 6.0, r.cy() - 9.0, mw - 6.0, 18.0);
         ui.p.slab(q, radius::PILL, c.hair);
         ui.p.label(&more, META, q, Align::Center, c.ink);
     }
     if arrow > 0.0 {
         let s = ui.p.state();
-        ui.p.turn(o.min(1.1) * std::f32::consts::PI, r.right() - 21.0, r.cy());
-        ui.icon(icons::DOWN, rect(r.right() - 29.0, r.cy() - 8.0, 16.0, 16.0), 14.0, c.muted);
+        ui.p.turn(o.min(1.1) * std::f32::consts::PI, r.right() - 18.0, r.cy());
+        ui.icon(icons::DOWN, rect(r.right() - 25.0, r.cy() - 7.0, 14.0, 14.0), 12.0, c.muted);
         ui.p.restore(s);
     }
     if ui.release(p) && !lines.is_empty() {
@@ -209,43 +209,43 @@ fn unrolled(app: &mut App, ui: &mut Ui, lines: &[Line], w: f32, o: f32) {
         }
     }
     let shown = &lines[..lines.len().min(6)];
-    let pw = 392.0f32.min(w - 28.0);
+    let pw = 340.0f32.min(w - 28.0);
     let x = (w / 2.0).min(w - app.strip - 105.0) - pw / 2.0;
-    let r = rect(x.clamp(14.0, w - pw - 14.0), 6.0 + H + 8.0, pw, shown.len() as f32 * LINE + 16.0);
+    let r = rect(x.clamp(14.0, w - pw - 14.0), 4.0 + H + 6.0, pw, shown.len() as f32 * LINE + 16.0);
     let live = ui.live;
     ui.live &= app.ribbon.open;
     let s = ui.p.state();
     ui.p.dim(o);
     ui.p.zoom(0.94 + 0.06 * o, r.cx(), r.y);
     ui.region(id("ribbon list", 0), r, false, false);
-    ui.tile(r, 24.0, c.sheet(), 24.0);
-    ui.glass(r, 24.0, 1.0);
+    ui.tile(r, radius::PANEL, c.sheet(), 20.0);
+    ui.glass(r, radius::PANEL, 1.0);
     let (mut stop, mut show) = (None, None);
     for (i, l) in shown.iter().enumerate() {
         let k = id("ribbon line", l.id as usize);
         // Lines move up when one above them is done.
         let at = ui.spring(k, i as f32, SOFT);
         let q = rect(r.x + 8.0, r.y + 8.0 + at * LINE, r.w - 16.0, LINE);
-        ui.icon_tile_now(l.icon, rect(q.x + 8.0, q.y + 10.0, 38.0, 38.0));
+        ui.icon_tile_now(l.icon, rect(q.x + 5.0, q.y + 9.0, 30.0, 30.0));
         let sw = if l.show { ui.small_width("Show") + 8.0 } else { 0.0 };
         let value = l.part.map_or(String::new(), |p| format!("{:.0}%", p * 100.0));
-        ui.row_text(rect(q.x, q.y - 3.0, q.w, LINE), 58.0, &Row { title: &l.title, note: &l.note, value: &value, trailing: 32.0 + sw, ..Default::default() });
+        ui.row_text(rect(q.x, q.y - 2.0, q.w, LINE), 44.0, &Row { title: &l.title, note: &l.note, value: &value, trailing: 32.0 + sw, ..Default::default() });
         if l.runs {
-            let b = rect(q.x + 58.0, q.bottom() - 9.0, q.w - 74.0, 3.0);
+            let b = rect(q.x + 44.0, q.bottom() - 6.0, q.w - 56.0, 2.0);
             ui.p.bar(b, 1.5, c.hair);
             if let Some(p) = l.part {
                 let f = ui.follow(k ^ 1, p);
                 ui.p.bar(rect(b.x, b.y, (b.w * f).max(3.0), b.h), 1.5, c.accent_line);
             }
         }
-        if l.show && ui.small_button(k ^ 2, q.right() - 36.0 - sw, q.y + 29.0, "Show", false).0 {
+        if l.show && ui.small_button(k ^ 2, q.right() - 36.0 - sw, q.y + 23.0, "Show", false).0 {
             show = Some(l.id);
         }
         if l.stop {
-            let n = rect(q.right() - 38.0, q.y + 13.0, 32.0, 32.0);
-            let p = ui.press(k ^ 3, n, 11.0, 0.88);
-            ui.p.slab(n, 11.0, fade(c.ink, 0.09 * p.hover));
-            ui.icon(icons::CLOSE, n, 16.0, c.muted);
+            let n = rect(q.right() - 32.0, q.y + 9.0, 28.0, 28.0);
+            let p = ui.press(k ^ 3, n, 9.0, 0.88);
+            ui.p.slab(n, 9.0, fade(c.ink, 0.09 * p.hover));
+            ui.icon(icons::CLOSE, n, 13.0, c.muted);
             ui.hint(&p, if l.runs { "Stop" } else { "Take off the list" });
             if ui.release(p) {
                 stop = Some(l.id);

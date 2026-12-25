@@ -13,6 +13,27 @@ pub fn folder() -> PathBuf {
     }
     PathBuf::from(std::env::var("APPDATA").unwrap_or_else(|_| ".".into())).join("Cleaner")
 }
+/// The list of files, and the sizes of what can be cleaned. Both can be made again at any time.
+const INDEX: &str = "index.bin";
+const SIZES: &str = "sizes.txt";
+const FOLDERS: &str = "folders.bin";
+pub fn index_file() -> PathBuf {
+    folder().join(INDEX)
+}
+/// What every folder held, so the next look can leave out what did not change.
+pub fn folders_file() -> PathBuf {
+    folder().join(FOLDERS)
+}
+/// What was found belongs to a choice of folders that is no longer the same.
+pub fn forget_found() {
+    let _ = fs::remove_file(index_file());
+    let _ = fs::remove_file(folders_file());
+    forget_sizes();
+}
+pub fn forget_sizes() {
+    let _ = fs::remove_file(folder().join(SIZES));
+}
+
 fn write(name: &str, text: &str) {
     let dir = folder();
     let _ = fs::create_dir_all(&dir);
@@ -55,6 +76,7 @@ pub struct Settings {
     pub last_auto: i64,
     /// Suggestions that were put off, and until when.
     pub later: Vec<(String, i64)>,
+    /// Kept as `frame`; `place` was that of the large window up to 1.1.
     pub place: Option<[i32; 5]>,
     pub welcomed: bool,
     /// Look for new versions once a day and install them.
@@ -101,7 +123,7 @@ impl Settings {
                         s.later.push((n.into(), t));
                     }
                 }
-                "place" => {
+                "frame" => {
                     let n: Vec<i32> = v.split(' ').filter_map(|x| x.parse().ok()).collect();
                     s.place = n.try_into().ok();
                 }
@@ -120,7 +142,7 @@ impl Settings {
         self.kept.iter().for_each(|k| t += &format!("keep={k}\n"));
         self.later.iter().filter(|l| l.1 > now()).for_each(|(n, u)| t += &format!("later={u} {n}\n"));
         if let Some(p) = self.place {
-            t += &format!("place={}\n", p.map(|v| v.to_string()).join(" "));
+            t += &format!("frame={}\n", p.map(|v| v.to_string()).join(" "));
         }
         t
     }
@@ -169,6 +191,35 @@ pub fn save_history(h: &[Clean]) {
     write("history.txt", &h[from..].iter().map(|c| format!("{} {} {} {}\n", c.at, c.bytes, c.files, c.auto as u8)).collect::<String>());
 }
 
+/// How large everything was that could be cleaned, and when that was looked at.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Sizes {
+    pub at: i64,
+    /// Group, name, bytes and files.
+    pub list: Vec<(usize, String, u64, usize)>,
+}
+impl Sizes {
+    pub fn parse(text: &str) -> Option<Sizes> {
+        let mut l = text.lines();
+        let at = l.next()?.parse().ok()?;
+        let list = l.filter_map(|l| {
+            let mut p = l.splitn(4, ' ');
+            let (g, b, f) = (p.next()?.parse().ok()?, p.next()?.parse().ok()?, p.next()?.parse().ok()?);
+            Some((g, p.next()?.to_string(), b, f))
+        });
+        Some(Sizes { at, list: list.collect() })
+    }
+    pub fn text(&self) -> String {
+        std::iter::once(format!("{}\n", self.at)).chain(self.list.iter().map(|(g, n, b, f)| format!("{g} {b} {f} {n}\n"))).collect()
+    }
+    pub fn load() -> Option<Sizes> {
+        Sizes::parse(&fs::read_to_string(folder().join(SIZES)).ok()?)
+    }
+    pub fn save(&self) {
+        write(SIZES, &self.text());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,8 +233,15 @@ mod tests {
         assert_eq!(Settings::parse(&s.text()), s);
     }
     #[test]
+    fn sizes_survive_a_round_trip() {
+        let s = Sizes { at: 99, list: vec![(1, "Google Chrome  beta".into(), 1 << 40, 7), (0, "a".into(), 0, 0)] };
+        assert_eq!(Sizes::parse(&s.text()), Some(s));
+        assert_eq!((Sizes::parse(""), Sizes::parse("x\n1 2 3 a")), (None, None));
+        assert_eq!(Sizes::parse("5\nbad\n1 2 3 a\n").unwrap().list.len(), 1);
+    }
+    #[test]
     fn nonsense_does_no_harm() {
-        assert_eq!(Settings::parse("theme=99\nevery=x\nplace=1 2\nfoo\n=\nkeep=\n"), Settings { theme: 2, ..Default::default() });
+        assert_eq!(Settings::parse("theme=99\nevery=x\nframe=1 2\nfoo\n=\nkeep=\n"), Settings { theme: 2, ..Default::default() });
         assert_eq!(parse_history("1 2 3 1\nbad\n4 5\n").len(), 1);
     }
     #[test]

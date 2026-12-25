@@ -456,6 +456,16 @@ pub fn measure(mut items: Vec<Item>, r: &Roots, kept: &[String]) -> Vec<Item> {
     items
 }
 
+/// The catalog with sizes from an earlier look, without reading the places again. Which programs run is as of now.
+pub fn remembered(items: Vec<Item>, s: &super::store::Sizes) -> Vec<Item> {
+    let known: std::collections::HashMap<(usize, &str), (u64, usize)> = s.list.iter().map(|(g, n, b, f)| ((*g, n.as_str()), (*b, *f))).collect();
+    let sized = |mut i: Item| {
+        (i.size, i.files) = *known.get(&(i.group as usize, i.name.as_str()))?;
+        (i.files > 0).then_some(i)
+    };
+    items.into_iter().filter_map(sized).collect()
+}
+
 /// What [`clean`] would remove for this item, by the same rules: the largest files with their sizes and whether they are
 /// folders, then the size and number of all.
 pub fn contents(item: &Item, r: &Roots, kept: &[String], most: usize) -> (Vec<(String, u64, bool)>, u64, usize) {

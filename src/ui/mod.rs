@@ -98,13 +98,15 @@ pub struct Ui {
     pub animating: bool,
     /// Only something that breathes in the background moves; a fast display may skip every other frame.
     pub ambient: bool,
+    /// Among those something that should still look smooth.
+    pub brisk: bool,
     /// A time at which a frame is needed although nothing moves until then.
     pub wake: Option<f64>,
     pub live: bool,
     pub hand: bool,
     pub ibeam: bool,
-    anims: HashMap<Id, Anim>,
-    rolls: HashMap<Id, Roll>,
+    anims: HashMap<Id, Anim, Fast>,
+    rolls: HashMap<Id, Roll, Fast>,
     regions: Vec<Region>,
     prev: Vec<Region>,
     clips: Vec<Rect>,
@@ -115,6 +117,8 @@ pub struct Ui {
     pub focus: Id,
     /// Focus came from the keyboard, so it is shown.
     pub ring: bool,
+    /// How many cards of the page have come in so far in this frame.
+    entered: usize,
     /// Start of the current page's entrance; negative infinity once it is over.
     pub intro: f64,
     /// Places of icons that fly between screens: one map for the arriving page and one for the leaving page.
@@ -124,6 +128,10 @@ pub struct Ui {
     pub page: usize,
     pub flying: bool,
     pub theme_at: (f32, f32),
+    /// Element, place inside it as fractions, and start of the last press.
+    ripple: Option<(Id, f32, f32, f64)>,
+    /// Where the pointer came onto the last few cards: there a light stays while it is on them.
+    lights: [(Id, f32, f32); 3],
     /// Different for every graphics device, so pictures made for an old one can be told apart.
     pub serial: u64,
 }
@@ -143,15 +151,23 @@ impl Ui {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Ui {
             p, input: Input { x: -1.0, y: -1.0, ..Default::default() }, now: 0.0, dt: 0.0, frame: 1, dark: false, calm: false,
-            animating: false, ambient: false, wake: None, live: true, hand: false, ibeam: false, anims: HashMap::new(), rolls: HashMap::new(),
+            animating: false, ambient: false, brisk: false, wake: None, live: true, hand: false, ibeam: false, anims: HashMap::default(), rolls: HashMap::default(),
             regions: Vec::new(), prev: Vec::new(), clips: Vec::new(), hover: 0, pressed: 0, clicked: 0, doubled: 0, focus: 0,
-            ring: false, intro: f64::NEG_INFINITY, flights: Default::default(), tip: None, page: 0, flying: false, theme_at: (0.0, 0.0),
+            ring: false, entered: 0, intro: f64::NEG_INFINITY, flights: Default::default(), tip: None, page: 0, flying: false, theme_at: (0.0, 0.0), ripple: None, lights: Default::default(),
             serial: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         }
     }
 
     pub fn c(&self) -> &'static Palette {
         if self.dark { &NIGHT } else { &DAY }
+    }
+
+    /// Draws in the light colours, whatever the theme.
+    pub fn by_day<R>(&mut self, draw: impl FnOnce(&mut Ui) -> R) -> R {
+        let was = std::mem::replace(&mut self.dark, false);
+        let r = draw(self);
+        self.dark = was;
+        r
     }
 
     /// Whether the next frame will differ from this one.
@@ -168,8 +184,9 @@ impl Ui {
         self.now = now;
         self.frame += 1;
         self.animating = false;
-        self.ambient = false;
+        (self.ambient, self.brisk) = (false, false);
         self.wake = None;
+        self.entered = 0;
         self.hand = false;
         self.ibeam = false;
         std::mem::swap(&mut self.prev, &mut self.regions);
@@ -228,7 +245,9 @@ impl Ui {
                     a.at += a.speed * h;
                 }
                 let scale = (a.from - target).abs().max(0.001).min(target.abs().max(1.0));
-                if (a.at - target).abs() < 0.0008 * scale.max(1.0) && a.speed.abs() < 0.01 * scale.max(1.0) {
+                // The end of a movement between 0 and 1 is far less than a pixel.
+                let near = if scale <= 1.0 { 0.003 } else { 0.0008 };
+                if (a.at - target).abs() < near * scale.max(1.0) && a.speed.abs() < 0.01 * scale.max(1.0) {
                     (a.at, a.speed) = (target, 0.0);
                 } else {
                     self.animating = true;
@@ -262,7 +281,10 @@ impl Ui {
             }
             let t = if self.calm { 1.0 } else { ((self.now - a.start) * 1000.0 - delay as f64) as f32 / ms };
             a.at = if t >= 1.0 { target } else { a.from + (a.to - a.from) * ease(t.max(0.0)) };
-            if t < 1.0 && a.from != a.to {
+            if t < 0.0 && a.from != a.to {
+                // Nothing moves until its time has come.
+                self.wake_in((-t * ms) as f64 / 1000.0);
+            } else if t < 1.0 && a.from != a.to {
                 self.animating = true;
             }
             a.seen = self.frame;
@@ -276,6 +298,22 @@ impl Ui {
     /// 0 to 1 once, from the moment the id is first seen.
     pub fn reveal(&mut self, id: Id, ms: f32, delay: f32) -> f32 {
         self.tween_from(id, 0.0, 1.0, ms, delay, linear)
+    }
+    /// Like [`Ui::reveal`] for a drawing that grows by itself while nobody holds it: half as many frames are enough.
+    pub fn grow(&mut self, id: Id, ms: f32, delay: f32) -> f32 {
+        let was = self.animating;
+        let t = self.reveal(id, ms, delay);
+        self.ambient |= self.animating;
+        self.animating = was;
+        t
+    }
+    /// Goes to a value in a few steps: for numbers that change again and again while nobody does anything.
+    pub fn glide(&mut self, id: Id, target: f32) -> f32 {
+        let was = self.animating;
+        let v = self.tween(id, target, 260.0, out);
+        self.ambient |= self.animating;
+        self.animating = was;
+        v
     }
     /// Follows a value without asking for the full frame rate: for progress that runs beside other things.
     pub fn follow(&mut self, id: Id, target: f32) -> f32 {
@@ -296,6 +334,13 @@ impl Ui {
         self.anims.insert(id, a);
         self.ambient = true;
         (self.now - a.start) as f32
+    }
+    /// Like [`Ui::clock`], but it stops after `secs`.
+    pub fn glided(&mut self, id: Id, secs: f32) -> f32 {
+        let was = self.ambient;
+        let t = self.clock(id);
+        self.ambient = was || t < secs;
+        t.min(secs)
     }
     /// 0 to 1 again and again while `on`; then it completes the turn and rests at 0.
     pub fn turning(&mut self, id: Id, on: bool, ms: f32) -> f32 {
@@ -324,28 +369,124 @@ impl Ui {
 
     /// Staggered entrance: element `index` of a page rises into place a moment after the one before it.
     pub fn enter<R>(&mut self, index: usize, rise: f32, draw: impl FnOnce(&mut Ui) -> R) -> R {
-        let t = if self.calm { 1.0 } else { ((self.now - self.intro) * 1000.0) as f32 };
-        let t = (t - index.min(11) as f32 * 48.0) / 520.0;
+        const SECS: f32 = 0.62;
+        fn at(how: &[f32; 6], t: f32) -> [f32; 4] {
+            [0.0, (1.0 - bounce(t)) * how[0], 1.0, (t * 2.2).min(1.0)]
+        }
+        let start = self.intro + index.min(11) as f64 * 0.055;
+        let how = [rise * 2.4, 0.0, 0.0, 0.0, 0.0, 0.0];
+        if self.calm || self.p.on_card() {
+            return draw(self);
+        }
+        if self.p.carries() {
+            // All of them are kept until the last has arrived, so they are painted once more and not one by one.
+            let left = self.intro + 11.0 * 0.055 + SECS as f64 + 0.06 - self.now;
+            if left <= 0.0 {
+                return draw(self);
+            }
+            self.entered += 1;
+            let id = id("enter", self.entered) ^ self.intro.to_bits();
+            let s = self.p.scale;
+            return self.carried(id, left, Motion { start, secs: SECS, how: how.map(|v| v * s), at }, draw);
+        }
+        let t = (self.now - start) as f32 / SECS;
         if t >= 1.0 {
             return draw(self);
         }
         self.animating = true;
-        let e = out(t.max(0.0));
+        let k = at(&how, t.max(0.0));
         let s = self.p.state();
         let was = self.p.moving;
         self.p.moving = true;
-        self.p.dim(e);
-        self.p.shift(0.0, (1.0 - e) * rise);
+        self.p.dim(k[3]);
+        self.p.shift(0.0, k[1]);
         let r = draw(self);
         self.p.restore(s);
         self.p.moving = was;
         r
+    }
+    /// Draws on a card that the compositor moves, so this alone asks for no more frames until it is over in `left` seconds.
+    fn carried<R>(&mut self, id: Id, left: f64, m: Motion, draw: impl FnOnce(&mut Ui) -> R) -> R {
+        self.wake_in(left);
+        self.p.open_card();
+        let r = draw(self);
+        self.p.close_card(id, m);
+        r
+    }
+    /// A broad light that crosses a card once, just after the page came in.
+    pub fn shine(&mut self, r: Rect) {
+        fn at(how: &[f32; 6], t: f32) -> [f32; 4] {
+            let k = in_out(t);
+            [how[0] + (how[1] - how[0]) * k, how[2] * k, 1.0, (t * std::f32::consts::PI).sin()]
+        }
+        let (start, secs) = (self.intro + 0.35, 0.9);
+        let left = start + secs as f64 - self.now;
+        if self.calm || left <= 0.0 || !self.p.carries() {
+            return;
+        }
+        let (s, reach) = (self.p.scale, r.h * 0.7);
+        let m = Motion { start, secs, how: [-2.0 * reach * s, (r.w - reach) * s, 0.4 * r.h * s, 0.0, 0.0, 0.0], at };
+        // It is painted whole, inside the window, and pushed out on the left before anyone sees it.
+        self.p.clip(r.inset(1.0));
+        self.carried(id("shine", 0) ^ self.intro.to_bits(), left, m, |ui| ui.p.glow(r.x + reach, r.y + reach, reach, &Palette::light(0xA6FF_FFFF)));
+        self.p.unclip();
+    }
+    /// How long a page takes to leave and icons to fly to their new place.
+    pub const TURN: f64 = 0.46;
+    /// Draws a page that leaves since `since`.
+    pub fn leave(&mut self, since: f64, draw: impl FnOnce(&mut Ui)) {
+        fn at(how: &[f32; 6], t: f32) -> [f32; 4] {
+            let s = 1.0 - 0.025 * out(t);
+            [how[0] * (1.0 - s), how[1] * (1.0 - s), s, 1.0 - (t * 2.4).min(1.0)]
+        }
+        let (w, h) = (self.p.width() / 2.0, self.p.height() / 2.0);
+        let how = [w, h, 0.0, 0.0, 0.0, 0.0];
+        let left = since + Self::TURN - self.now;
+        if self.p.carries() {
+            let (id, was) = (id("leave", 0) ^ since.to_bits(), self.animating);
+            self.wake_in(left);
+            // It is as it was when it was left; nothing on it goes on.
+            if !self.p.hold_card(id) {
+                let (s, wake) = (self.p.scale, self.wake);
+                self.carried(id, left, Motion { start: since, secs: Self::TURN as f32, how: how.map(|v| v * s), at }, draw);
+                (self.animating, self.wake) = (was, wake);
+            }
+            return;
+        }
+        self.animating = true;
+        let k = at(&how, (1.0 - left / Self::TURN) as f32);
+        if k[3] > 0.0 {
+            let s = self.p.state();
+            self.p.dim(k[3]);
+            self.p.zoom(k[2], w, h);
+            draw(self);
+            self.p.restore(s);
+        }
+    }
+    /// Moves an icon tile from `a` to `b` since `since`.
+    pub fn fly(&mut self, since: f64, key: Id, icon: &'static str, a: Rect, b: Rect) {
+        fn at(how: &[f32; 6], t: f32) -> [f32; 4] {
+            let (e, s) = (in_out(t), 1.0 + (how[4] - 1.0) * (1.0 - in_out(t)));
+            [how[0] + (how[2] - how[0]) * e - s * how[2], how[1] + (how[3] - how[1]) * e - s * how[3], s, 1.0]
+        }
+        let left = since + Self::TURN - self.now;
+        if self.p.carries() {
+            let k = self.p.scale;
+            let how = [a.x * k, a.y * k, b.x * k, b.y * k, a.w / b.w.max(1.0), 0.0];
+            return self.carried(id("fly", 0) ^ key ^ since.to_bits(), left, Motion { start: since, secs: Self::TURN as f32, how, at }, |ui| ui.icon_tile_now(icon, b));
+        }
+        self.animating = true;
+        self.icon_tile_now(icon, a.lerp(b, in_out((1.0 - left / Self::TURN) as f32)));
     }
 
     // ── input ──
 
     fn top(&self, x: f32, y: f32) -> Id {
         self.prev.iter().rev().find(|r| r.hit.has(x, y)).map_or(0, |r| r.id)
+    }
+    /// Whether the pointer came to something else, or drags something.
+    pub fn pointer_matters(&self) -> bool {
+        self.input.down || self.latest(self.input.x, self.input.y) != self.hover
     }
     pub fn covered(&self, x: f32, y: f32) -> bool {
         self.latest(x, y) != 0
@@ -444,7 +585,11 @@ impl Ui {
         let over = self.over(id);
         let down = self.held(id) && over;
         let k = if down { self.spring(id, 1.0, (1.0, 1400.0)) } else { self.spring(id, 0.0, LIVELY) };
-        let hover = self.spring(id ^ 0x55, if over { 1.0 } else { 0.0 }, (1.0, 320.0));
+        let hover = self.tween(id ^ 0x55, if over { 1.0 } else { 0.0 }, 150.0, out);
+        if down && self.ripple.is_none_or(|w| w.0 != id || self.now - w.3 > 0.3 && self.clicked == 0 && k < 0.02) {
+            let s = self.p.to_screen(r);
+            self.ripple = Some((id, (self.input.x - s.x) / s.w.max(1.0), (self.input.y - s.y) / s.h.max(1.0), self.now));
+        }
         let before = self.p.state();
         if k != 0.0 {
             self.p.zoom(1.0 + (depth - 1.0) * k, r.cx(), r.cy());

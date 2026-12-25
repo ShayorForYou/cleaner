@@ -1,5 +1,5 @@
 //! Colours by role, type sizes and easing curves. Sizes and motion are the ones Stack uses on Android; the colours
-//! are Cleaner's own: jade and blush.
+//! are Cleaner's own: honey, with violet across from it.
 
 use crate::gfx::{Color, Type, fade, mix};
 
@@ -10,10 +10,10 @@ pub struct Palette {
     pub muted: Color,
     pub faint: Color,
     pub hair: Color,
-    /// Chips, switches and glints: soft jade.
+    /// Chips, switches and glints: honey.
     pub accent: Color,
     pub accent_line: Color,
-    /// The other colour in charts: rose.
+    /// The other colour in charts: violet, across from yellow.
     pub second: Color,
     pub mist: Color,
     pub tile: Color,
@@ -23,13 +23,31 @@ pub struct Palette {
     pub shade: Color,
     pub red: Color,
     pub tile_shadow: f32,
+    /// Shadow below a card.
+    pub card_shadow: f32,
     pub glass: [f32; 3],
     pub rim: [f32; 3],
     pub base: [Color; 3],
     pub glow_a: Color,
     pub glow_b: Color,
+    pub glow_c: Color,
     pub glow_white: Color,
+    pub dust: Color,
     pub spot: f32,
+    /// Back wave, front wave from top to bottom, and the glass above them.
+    pub liquid: [Color; 4],
+    /// Icon tiles and the icons on them, by [`Hue`].
+    pub hues: [(Color, Color); 5],
+}
+
+/// What an icon stands for, as a colour.
+#[derive(Clone, Copy)]
+pub enum Hue {
+    Honey,
+    Sky,
+    Violet,
+    Coral,
+    Leaf,
 }
 
 const fn white(a: f32) -> Color {
@@ -37,63 +55,76 @@ const fn white(a: f32) -> Color {
 }
 
 pub static DAY: Palette = Palette {
-    ink: 0xFF0B1412,
-    on_ink: 0xFFFFFFFF,
-    muted: 0xFF52605B,
-    faint: 0xFF6C7A75,
-    hair: 0x140B1412,
-    accent: 0xFF8FD6B9,
-    accent_line: 0xFF23906F,
-    second: 0xFFD67F92,
-    mist: 0xFFB7CAC3,
+    ink: 0xFF2B1C06,
+    on_ink: 0xFFFFFBF0,
+    muted: 0xFF755F3B,
+    faint: 0xFF8D7852,
+    hair: 0x1A6B4200,
+    accent: 0xFFFFC533,
+    accent_line: 0xFFE08900,
+    second: 0xFF8259D6,
+    mist: 0xFFDCCBA5,
     tile: 0xFFFFFFFF,
-    chip: white(0.45),
-    bar: white(0.9),
-    track: white(0.55),
-    shade: 0xFF2F4A43,
-    red: 0xFFB3412F,
-    tile_shadow: 0.13,
-    glass: [0.50, 0.34, 0.22],
-    rim: [0.95, 0.35, 0.70],
-    base: [0xFFD9E7E2, 0xFFEAEDEB, 0xFFEEE2E1],
-    glow_a: 0xFF9FD8C4,
-    glow_b: 0xD9E59CA6,
-    glow_white: 0xE6FFFFFF,
-    spot: 0.55,
+    chip: white(0.75),
+    bar: 0x40D98A00,
+    track: 0x2E9A6200,
+    shade: 0xFF7A4B00,
+    red: 0xFFC23B22,
+    tile_shadow: 0.16,
+    card_shadow: 0.13,
+    glass: [0.92, 0.82, 0.74],
+    rim: [1.0, 0.75, 0.95],
+    base: [0xFFFFF8E2, 0xFFFFF0C8, 0xFFFFE6B2],
+    glow_a: 0xE6FFCB40,
+    glow_b: 0xB8FFAE6B,
+    glow_c: 0xA6FFE666,
+    glow_white: 0xF2FFFDF2,
+    dust: 0xB3FFFFFF,
+    spot: 0.42,
+    liquid: [0xFFFFB02E, 0xFFFF9A14, 0xFFE56A00, 0xB3FFFBEC],
+    hues: [(0xFFFFE08A, 0xFF7A4700), (0xFFD3E6FF, 0xFF1F5196), (0xFFE6DCFF, 0xFF5B3AAB), (0xFFFFD8CB, 0xFFA83C1C), (0xFFD2F0D6, 0xFF1F6A3C)],
 };
 
-/// The same room after dark: the lights stay where they are and are turned down.
+/// The same room by candlelight.
 pub static NIGHT: Palette = Palette {
-    ink: 0xFFF0F5F3,
-    on_ink: 0xFF0E1916,
-    muted: 0xFFA5B3AE,
-    faint: 0xFF879690,
-    hair: 0x1FFFFFFF,
-    accent: 0xFF84CFB0,
-    accent_line: 0xFF3BA586,
-    second: 0xFFD08396,
-    mist: 0xFF586B65,
-    tile: 0xFF22352F,
-    chip: white(0.09),
-    bar: white(0.26),
-    track: white(0.12),
+    ink: 0xFFFFF6E2,
+    on_ink: 0xFF241703,
+    muted: 0xFFC7B48F,
+    faint: 0xFFA08E6C,
+    hair: 0x24FFE3A6,
+    accent: 0xFFFFC94A,
+    accent_line: 0xFFFFB52E,
+    second: 0xFFB294FF,
+    mist: 0xFF6E5B37,
+    tile: 0xFF54452A,
+    chip: 0x1FFFE3A6,
+    bar: 0x3DFFC94A,
+    track: 0x26FFE3A6,
     shade: 0xFF000000,
-    red: 0xFFF0907E,
-    tile_shadow: 0.30,
-    glass: [0.115, 0.075, 0.05],
-    rim: [0.26, 0.07, 0.15],
-    base: [0xFF0A1613, 0xFF101816, 0xFF1A1315],
-    glow_a: 0xCC1B5C4C,
-    glow_b: 0x8C7C3449,
-    glow_white: 0x1F9FD0C0,
-    spot: 0.10,
+    red: 0xFFFF9B85,
+    tile_shadow: 0.34,
+    card_shadow: 0.30,
+    glass: [0.13, 0.09, 0.07],
+    rim: [0.30, 0.08, 0.16],
+    base: [0xFF12100D, 0xFF15120E, 0xFF1A1611],
+    glow_a: 0x80A06C12,
+    glow_b: 0x66803C18,
+    glow_c: 0x40665420,
+    glow_white: 0x1FFFD98A,
+    dust: 0x66FFD372,
+    spot: 0.12,
+    liquid: [0xFFE08A12, 0xFFFFC23D, 0xFFF08A10, 0x40201300],
+    hues: [(0xFF523B0F, 0xFFFFD36B), (0xFF223A5C, 0xFFA6CEFF), (0xFF3C2E66, 0xFFCDB9FF), (0xFF59291B, 0xFFFFB59A), (0xFF20472F, 0xFF9BE6B4)],
 };
 
 /// Text and icons on the accent, which stays light in both themes.
-pub const ON_ACCENT: Color = 0xFF0B1412;
+pub const ON_ACCENT: Color = 0xFF2B1C06;
 
 /// The tile of the mark, from top to bottom: the same in both themes, like the icon of the program.
-pub const EMERALD: [(f32, Color); 2] = [(0.0, 0xFF2AA07D), (1.0, 0xFF0C5846)];
+pub const HONEY: [(f32, Color); 2] = [(0.0, 0xFFFFCB3D), (1.0, 0xFFF08A00)];
+
+/// The large card of the first screen. It is lit in both themes, so what is on it is drawn by day.
+pub const HERO_CARD: [(f32, Color); 3] = [(0.0, 0xFFFFDF75), (0.5, 0xFFFFC93A), (1.0, 0xFFFFAC38)];
 
 impl Palette {
     pub fn fill(&self, sheen: f32) -> [(f32, Color); 3] {
@@ -108,6 +139,9 @@ impl Palette {
     pub fn sheet(&self) -> Color {
         mix(self.base[1], self.base[0], 0.35)
     }
+    pub fn liquid_ink(&self, level: f32) -> Color {
+        if level > 0.45 { ON_ACCENT } else { self.ink }
+    }
     pub fn light(c: Color) -> [(f32, Color); 3] {
         [(0.0, c), (0.45, fade(c, 0.5)), (1.0, fade(c, 0.0))]
     }
@@ -116,20 +150,20 @@ impl Palette {
 const fn t(size: f32, weight: u16, tracking: f32) -> Type {
     Type { size, weight, tracking }
 }
-pub const HERO: Type = t(60.0, 400, -0.035);
-pub const DISPLAY: Type = t(38.0, 400, -0.03);
-pub const LARGE: Type = t(19.0, 400, -0.01);
-pub const TITLE: Type = t(15.5, 400, 0.0);
-pub const BODY: Type = t(14.0, 400, 0.0);
-pub const META: Type = t(12.0, 400, 0.005);
-pub const TINY: Type = t(11.0, 500, 0.01);
+pub const HERO: Type = t(46.0, 500, -0.035);
+pub const DISPLAY: Type = t(26.0, 500, -0.025);
+pub const LARGE: Type = t(16.0, 400, -0.005);
+pub const TITLE: Type = t(13.5, 500, 0.0);
+pub const BODY: Type = t(13.0, 400, 0.0);
+pub const META: Type = t(11.5, 400, 0.005);
+pub const TINY: Type = t(10.5, 500, 0.01);
 
 /// Corner radii.
 pub mod radius {
-    pub const PANEL: f32 = 30.0;
-    pub const CARD: f32 = 22.0;
-    pub const ROW: f32 = 20.0;
-    pub const TILE: f32 = 14.0;
+    pub const PANEL: f32 = 18.0;
+    pub const CARD: f32 = 15.0;
+    pub const ROW: f32 = 13.0;
+    pub const TILE: f32 = 10.0;
     pub const PILL: f32 = 100.0;
     pub const CHIP: f32 = 7.0;
 }
@@ -154,6 +188,11 @@ fn bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
 pub fn out(x: f32) -> f32 {
     bezier(0.16, 1.0, 0.3, 1.0, x)
 }
+/// Comes in fast, goes a little too far and settles.
+pub fn bounce(x: f32) -> f32 {
+    let t = x.clamp(0.0, 1.0) - 1.0;
+    1.0 + 2.4 * t * t * t + 1.4 * t * t
+}
 pub fn in_out(x: f32) -> f32 {
     bezier(0.65, 0.0, 0.35, 1.0, x)
 }
@@ -165,7 +204,6 @@ pub fn linear(x: f32) -> f32 {
 pub type Spring = (f32, f32);
 pub const SOFT: Spring = (0.86, 260.0);
 pub const LIVELY: Spring = (0.62, 420.0);
-pub const LIGHTS: Spring = (1.0, 22.0);
 
 /// Where the three lights stand, as fractions of the window. Every screen has its own arrangement.
 #[derive(Clone, Copy, PartialEq)]

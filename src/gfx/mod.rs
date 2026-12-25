@@ -3,7 +3,11 @@
 //! Coordinates are DIPs; colours are `0xAARRGGBB` with straight alpha.
 
 mod d2d;
+mod list;
+mod stage;
 pub use d2d::*;
+pub use list::Fast;
+pub use stage::{Light, Motion, Orb, Scene};
 
 pub type Color = u32;
 
@@ -154,7 +158,7 @@ pub enum Op {
 }
 
 /// Collects the points of a path.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Builder(pub Vec<Op>);
 
 impl std::hash::Hash for Op {

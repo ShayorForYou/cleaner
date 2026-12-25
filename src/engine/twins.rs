@@ -201,7 +201,7 @@ mod tests {
             fs::write(s(p), d).unwrap();
         }
         let home = base.to_str().unwrap().to_string();
-        let x = super::super::index::build(&[home.clone()], &home, &[], &AtomicUsize::new(0), &std::sync::atomic::AtomicBool::new(false));
+        let x = super::super::index::build(&[home.clone()], &home, &[], None, &AtomicUsize::new(0), &std::sync::atomic::AtomicBool::new(false));
         let p = Progress::default();
         let sets = find(&x, &p);
         assert_eq!((p.done.load(Relaxed), p.total.load(Relaxed)), (3_600_000, 3_600_000));

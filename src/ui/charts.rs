@@ -46,7 +46,17 @@ impl Ui {
         let mut pts = vec![(r.x, y(0))];
         pts.extend((0..v.len()).map(|i| (r.x + (i as f32 + 0.5) * cell, y(i))));
         pts.push((r.right(), y(v.len() - 1)));
-        if let Some(s) = self.p.shape(&soft_line(&pts, 14.0)) {
+        let line = soft_line(&pts, 14.0);
+        if shown > 0.0 {
+            let mut under = line.clone();
+            under.line(r.right(), r.bottom() + 6.0).line(r.x, r.bottom() + 6.0).close();
+            if let Some(s) = self.p.shape(&under) {
+                self.p.clip(rect(r.x, r.y - 40.0, r.w * shown, r.h + 80.0));
+                self.p.flood(&s, rect(r.x, r.y, r.w, r.h + 6.0), &[(0.0, fade(c, 0.30)), (1.0, fade(c, 0.02))]);
+                self.p.unclip();
+            }
+        }
+        if let Some(s) = self.p.shape(&line) {
             if shown < 1.0 {
                 self.p.clip(rect(r.x, r.y - 40.0, r.w * shown, r.h + 80.0));
                 self.p.stroke(&s, width, c);
@@ -63,24 +73,23 @@ impl Ui {
         (a, f)
     }
 
-    /// Two bare lines for a card: rose for what arrived, jade for what was freed.
+    /// Two bare lines for a card: violet for what arrived, honey for what was freed.
     pub fn mini_trend(&mut self, id0: Id, r: Rect, b: &[Bucket]) {
         if b.is_empty() {
             return;
         }
         let (added, freed) = self.lines(id0, b);
-        let t = in_out(self.reveal(id0, 1300.0, 420.0));
         let c = self.c();
         let r = rect(r.x, r.y + 3.0, r.w, r.h - 6.0);
-        self.trend(r, &added, c.second, 1.7, t);
-        self.trend(r, &freed, c.accent_line, 1.7, t);
+        self.trend(r, &added, c.second, 1.7, 1.0);
+        self.trend(r, &freed, c.accent_line, 1.7, 1.0);
     }
 
     /// Pale bars show when inside each step files arrived; the lines add them up. Drag or press to move the marker.
     pub fn trend_chart(&mut self, id0: Id, r: Rect, b: &[Bucket], at: usize) -> Option<usize> {
         let c = self.c();
         let n = b.len();
-        let plot = rect(r.x, r.y, r.w, r.h - 56.0);
+        let plot = rect(r.x, r.y, r.w, r.h - 42.0);
         self.region(id0, r, false, false);
         let mut pick = None;
         if self.held(id0) {
@@ -90,11 +99,11 @@ impl Ui {
                 pick = Some(i);
             }
         }
-        let shown = in_out(self.reveal(id0, 1300.0, 180.0));
+        let shown = in_out(self.grow(id0, 1000.0, 180.0));
         let peak = b.iter().flat_map(|b| &b.slots).max().copied().unwrap_or(0).max(1) as f32;
         let total: usize = b.iter().map(|b| b.slots.len()).sum();
         let step = plot.w / total.max(1) as f32;
-        let tall = plot.h - 40.0;
+        let tall = plot.h - 30.0;
         for (i, v) in b.iter().flat_map(|b| &b.slots).enumerate() {
             let grown = out(((shown * 1.5 - i as f32 / total as f32) / 0.5).clamp(0.0, 1.0));
             let k = self.spring(id0 ^ (0x400 + i as u64), *v as f32 / peak, (0.78, 130.0)).max(0.0);
@@ -102,9 +111,9 @@ impl Ui {
             self.p.bar(rect(plot.x + (i as f32 + 0.5) * step - 1.0, plot.bottom() - h, 2.0, h), 1.0, c.bar);
         }
         let (added, freed) = self.lines(id0, b);
-        let l = rect(plot.x, plot.y + 58.0, plot.w, plot.h - 68.0);
-        self.trend(l, &added, c.second, 2.2, shown);
-        self.trend(l, &freed, c.accent_line, 2.2, shown);
+        let l = rect(plot.x, plot.y + 38.0, plot.w, plot.h - 46.0);
+        self.trend(l, &added, c.second, 1.8, shown);
+        self.trend(l, &freed, c.accent_line, 1.8, shown);
 
         let m = self.spring(id0 ^ 1, at as f32, (0.72, 320.0));
         let show = ((shown - 0.6) / 0.4).clamp(0.0, 1.0);
@@ -115,12 +124,12 @@ impl Ui {
             let v = |a: &[f32]| a[i] + (a[j] - a[i]) * (f - i as f32);
             let y = l.bottom() - l.h * v(&added).max(v(&freed));
             self.p.line(x, plot.bottom(), x, plot.bottom() - (plot.bottom() - y) * show, 1.6, c.ink);
-            self.p.dot(x, y, 6.0 * show, c.on_ink);
-            self.p.dot(x, y, 4.2 * show, c.ink);
+            self.p.dot(x, y, 5.0 * show, c.on_ink);
+            self.p.dot(x, y, 3.5 * show, c.ink);
             let text = format!("{} new  ·  {} freed", size(b[at].added), size(b[at].freed));
             let tw = self.p.measure(&text, META).0 + 24.0;
             let w = self.spring(id0 ^ 2, tw, SOFT);
-            let t = rect((x - w / 2.0).clamp(plot.x + 4.0, (plot.right() - w - 4.0).max(plot.x + 4.0)), y - 42.0, w, 29.0);
+            let t = rect((x - w / 2.0).clamp(plot.x + 4.0, (plot.right() - w - 4.0).max(plot.x + 4.0)), y - 34.0, w, 25.0);
             self.faded(show, |ui| {
                 ui.tile(t, 9.0, c.ink, 10.0);
                 ui.p.label(&text, META, t, Align::Center, c.on_ink);
@@ -130,9 +139,9 @@ impl Ui {
         for (i, k) in b.iter().enumerate() {
             let on = self.tween(id0 ^ (0x500 + i as u64), if i == at { 1.0 } else { 0.0 }, 220.0, out);
             let ink = mix(c.faint, c.ink, on);
-            let q = rect(r.x + i as f32 * cell, r.bottom() - 46.0, cell, 22.0);
+            let q = rect(r.x + i as f32 * cell, r.bottom() - 36.0, cell, 18.0);
             self.p.label(&k.top, BODY, q, Align::Center, ink);
-            self.p.label(&k.bottom, META, q.off(0.0, 21.0), Align::Center, ink);
+            self.p.label(&k.bottom, META, q.off(0.0, 17.0), Align::Center, ink);
         }
         pick
     }
@@ -140,16 +149,16 @@ impl Ui {
     /// Ring of parts. The arcs sweep out from the top and the one in `focus` swells.
     pub fn parts_ring(&mut self, id0: Id, cx: f32, cy: f32, r: f32, parts: &[(u64, Color)], focus: Option<usize>) {
         let c = self.c();
-        let sweep = in_out(self.reveal(id0, 1250.0, 160.0));
+        let sweep = in_out(self.grow(id0, 1000.0, 160.0));
         self.p.ring(cx, cy, r, 1.0, c.track);
         let total: u64 = parts.iter().map(|p| p.0).sum();
         if total == 0 {
             return;
         }
         let present = parts.iter().filter(|p| p.0 > 0).count();
-        let base = 7.0;
+        let base = 5.5;
         // Round ends stick out by half the stroke on both sides, so the gap has to include them.
-        let gap = if present > 1 { (base + 4.0) / r } else { 0.0 };
+        let gap = if present > 1 { (base + 3.0) / r } else { 0.0 };
         let free = (TAU - gap * present as f32).max(0.1);
         let mut a = -PI / 2.0 + gap / 2.0;
         for (i, (v, col)) in parts.iter().enumerate() {
@@ -159,7 +168,7 @@ impl Ui {
                 continue;
             }
             let arc = free * share * sweep;
-            self.p.arc(cx, cy, r, a, arc.max(0.002), base + 6.0 * swell, *col);
+            self.p.arc(cx, cy, r, a, arc.max(0.002), base + 4.0 * swell, *col);
             a += arc + gap * sweep;
         }
     }
@@ -167,9 +176,9 @@ impl Ui {
     /// A row of fine ticks, lit up to `v` by a wave that runs through once.
     pub fn ticks(&mut self, id0: Id, r: Rect, v: f32) {
         let c = self.c();
-        let wave = in_out(self.reveal(id0, 1500.0, 200.0));
+        let wave = in_out(self.grow(id0, 1000.0, 200.0));
         let v = self.spring(id0 ^ 1, v, SOFT);
-        let n = (r.w / 8.0) as i32;
+        let n = (r.w / 6.0) as i32;
         let step = r.w / n as f32;
         let lit = if v <= 0.0 { 0 } else { ((v * n as f32).round() as i32).max(1) };
         for i in 0..n {
@@ -177,19 +186,7 @@ impl Ui {
             let crest = (passed * PI).sin();
             let on = i < lit;
             let h = if on { r.h * 0.6 } else { r.h * 0.36 } + crest * r.h * 0.4;
-            self.p.bar(rect(r.x + i as f32 * step + step / 2.0 - 1.0, r.cy() - h / 2.0, 2.0, h), 1.0, if on { mix(c.bar, c.accent_line, passed) } else { c.bar });
-        }
-    }
-
-    /// A thin bar split into parts.
-    pub fn split_bar(&mut self, id0: Id, r: Rect, parts: &[(u64, Color)]) {
-        let total = parts.iter().map(|p| p.0).sum::<u64>().max(1) as f32;
-        let t = out(self.reveal(id0, 900.0, 100.0));
-        let mut x = r.x;
-        for (v, c) in parts.iter().filter(|p| p.0 > 0) {
-            let w = ((r.w * *v as f32 / total) * t - 2.0).max(2.0);
-            self.p.bar(rect(x, r.y, w, r.h), r.h / 2.0, *c);
-            x += w + 2.0;
+            self.p.bar(rect(r.x + i as f32 * step + step / 2.0 - 0.75, r.cy() - h / 2.0, 1.5, h), 0.75, if on { mix(c.bar, c.accent_line, passed) } else { c.bar });
         }
     }
 
@@ -197,12 +194,12 @@ impl Ui {
     pub fn dust_ring(&mut self, id0: Id, cx: f32, cy: f32, progress: f32, done: bool) {
         const DUST: usize = 96;
         let c = self.c();
-        let r = 78.0;
+        let r = 58.0;
         let fill = self.tween_from(id0 ^ 1, 0.0, if done { 1.0 } else { progress }, 700.0, 0.0, out);
         let burst = self.tween_from(id0 ^ 2, 0.0, if done { 1.0 } else { 0.0 }, 1250.0, 0.0, out);
         let tick = self.tween_from(id0 ^ 3, 0.0, if done { 1.0 } else { 0.0 }, 620.0, 180.0, in_out);
-        self.p.ring(cx, cy, r, 7.0, c.track);
-        self.p.arc(cx, cy, r, -PI / 2.0, TAU * fill.min(1.0), 7.0, c.accent_line);
+        self.p.ring(cx, cy, r, 5.5, c.track);
+        self.p.arc(cx, cy, r, -PI / 2.0, TAU * fill.min(1.0), 5.5, c.accent_line);
         if burst < 1.0 && !self.calm {
             let time = self.clock(id0 ^ 4);
             self.animating = true;
@@ -228,7 +225,7 @@ impl Ui {
             let mut b = Builder::new();
             b.to(cx - 4.6 * u, cy + 0.4 * u).line(cx - 1.4 * u, cy + 3.6 * u).line(cx + 4.8 * u, cy - 3.2 * u);
             if let Some(s) = self.p.shape(&b.part(0.0, tick)) {
-                self.p.stroke(&s, 5.0, c.ink);
+                self.p.stroke(&s, 4.0, c.ink);
             }
         }
         if burst > 0.001 && burst < 0.999 {

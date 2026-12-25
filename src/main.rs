@@ -58,9 +58,9 @@ fn main() {
     // One Cleaner is enough: a second start brings the first one to the front.
     let lock = unsafe { CreateMutexW(None, false, w!("Local\\Cleaner")) };
     let second = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
-    // Pictures are taken several at a time.
+    // Pictures are taken several at a time, and one with its own data stands beside the real one.
     #[cfg(feature = "dev")]
-    let second = second && std::env::var_os("CLEANER_OFFSCREEN").is_none();
+    let second = second && std::env::var_os("CLEANER_OFFSCREEN").is_none() && std::env::var_os("CLEANER_DATA").is_none();
     if second {
         if first != "--background" {
             unsafe {

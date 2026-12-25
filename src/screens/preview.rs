@@ -34,7 +34,7 @@ impl Preview {
     }
 }
 
-const LINE: f32 = 46.0;
+const LINE: f32 = 34.0;
 
 enum Do {
     Close,
@@ -151,7 +151,7 @@ impl App {
         let veil = id("preview veil", 0);
         ui.region(veil, all, false, false);
         let mut act = if ui.clicked(veil) { Some(Do::Close) } else { None };
-        let r = all.center((w - 48.0).min(860.0), (h - 56.0).min(660.0));
+        let r = all.center((w - 40.0).min(760.0), (h - 40.0).min(600.0));
         let s = ui.p.state();
         ui.p.dim(a);
         ui.p.zoom(0.95 + 0.05 * t, r.cx(), r.cy());
@@ -208,35 +208,35 @@ fn card(app: &App, ui: &mut Ui, p: &mut Preview, r: Rect) -> Option<Do> {
         Target::Junk(i) => (crate::screens::clean::icon(i.group), i.name.clone(), if i.busy { "It is running, so all of this stays" } else { "This is what would go" }.into()),
     };
     // Head
-    let mut x = r.x + 24.0;
+    let mut x = r.x + 16.0;
     if !p.trail.is_empty() {
-        if ui.icon_button(id("preview back", 0), rect(x, r.y + 22.0, 44.0, 44.0), icons::BACK, "Back") {
+        if ui.icon_button(id("preview back", 0), rect(x, r.y + 14.0, 32.0, 32.0), icons::BACK, "Back") {
             act = Some(Do::Back);
         }
-        x += 56.0;
+        x += 40.0;
     }
-    ui.icon_tile_now(icon, rect(x, r.y + 22.0, 44.0, 44.0));
-    if ui.icon_button(id("preview close", 0), rect(r.right() - 68.0, r.y + 22.0, 44.0, 44.0), icons::CLOSE, "Close") {
+    ui.icon_tile_now(icon, rect(x, r.y + 14.0, 32.0, 32.0));
+    if ui.icon_button(id("preview close", 0), rect(r.right() - 48.0, r.y + 14.0, 32.0, 32.0), icons::CLOSE, "Close") {
         act = Some(Do::Close);
     }
-    let mut end = r.right() - 80.0;
+    let mut end = r.right() - 56.0;
     if p.file.is_some() {
         for (i, (step, turn, tip)) in [(1, icons::NEXT, "Next"), (-1, icons::BACK, "Previous")].into_iter().enumerate() {
             let to = app.neighbour(p.file, step);
-            let q = rect(end - 44.0, r.y + 22.0, 44.0, 44.0);
+            let q = rect(end - 32.0, r.y + 14.0, 32.0, 32.0);
             ui.faded(if to.is_some() { 1.0 } else { 0.35 }, |ui| {
                 if ui.icon_button(id("preview step", i), q, turn, tip) {
                     act = to.map(Do::Step);
                 }
             });
-            end -= 52.0;
+            end -= 38.0;
         }
     }
-    ui.p.label(&title, LARGE, rect(x + 58.0, r.y + 21.0, end - x - 66.0, 25.0), Align::Left, c.ink);
-    ui.p.label(&place, META, rect(x + 58.0, r.y + 47.0, end - x - 66.0, 18.0), Align::Left, c.muted);
+    ui.p.label(&title, LARGE, rect(x + 42.0, r.y + 12.0, end - x - 48.0, 20.0), Align::Left, c.ink);
+    ui.p.label(&place, META, rect(x + 42.0, r.y + 31.0, end - x - 48.0, 16.0), Align::Left, c.muted);
 
     // Body
-    let b = rect(r.x + 24.0, r.y + 84.0, r.w - 48.0, r.h - 84.0 - 84.0);
+    let b = rect(r.x + 16.0, r.y + 58.0, r.w - 32.0, r.h - 58.0 - 62.0);
     ui.p.slab(b, radius::ROW, c.hair);
     let seen = p.seen.clone();
     match seen.as_deref() {
@@ -296,28 +296,28 @@ fn card(app: &App, ui: &mut Ui, p: &mut Preview, r: Rect) -> Option<Do> {
     }
 
     // Foot
-    let y = r.bottom() - 68.0;
-    let mut x = r.right() - 24.0;
+    let y = r.bottom() - 50.0;
+    let mut x = r.right() - 16.0;
     let mut button = |ui: &mut Ui, n: usize, w: f32, text: &str, icon, quiet, on| {
         x -= w;
-        let hit = ui.main_button(id("preview do", n), rect(x, y, w, 48.0), text, icon, quiet, on);
-        x -= 10.0;
+        let hit = ui.main_button(id("preview do", n), rect(x, y, w, BUTTON), text, icon, quiet, on);
+        x -= 8.0;
         hit
     };
     if let Some(f) = p.file {
         let leaving = app.model.leaving.contains(&f);
         let on = !leaving && app.model.index.as_ref().is_some_and(|x| !x.dead(f as usize));
-        if button(ui, 0, 142.0, if leaving { "On its way" } else { "Remove" }, Some(icons::TRASH), false, on) {
+        if button(ui, 0, 112.0, if leaving { "On its way" } else { "Remove" }, Some(icons::TRASH), false, on) {
             act = Some(Do::Remove);
         }
     }
-    if button(ui, 1, 168.0, if matches!(p.target, Target::File(_)) { "Show in folder" } else { "Open folder" }, None, true, true) {
+    if button(ui, 1, 126.0, if matches!(p.target, Target::File(_)) { "Show in folder" } else { "Open folder" }, None, true, true) {
         act = Some(Do::Show);
     }
     // Programs and scripts are not started from here.
     if let Target::File(f) = &p.target
         && !matches!(kind_of(f), Kind::Installer | Kind::Other)
-        && button(ui, 2, 92.0, "Open", None, true, true)
+        && button(ui, 2, 72.0, "Open", None, true, true)
     {
         act = Some(Do::Open);
     }
@@ -330,19 +330,19 @@ fn card(app: &App, ui: &mut Ui, p: &mut Preview, r: Rect) -> Option<Do> {
             Target::Folder(_) => (count(s.count, "entry"), format!("{} in its own files", size(s.size))),
             Target::Junk(_) => (size(s.size), count(s.count, "file")),
         };
-        ui.p.label(&a, BODY, rect(r.x + 28.0, y + 5.0, x - r.x - 36.0, 20.0), Align::Left, c.ink);
-        ui.p.label(&b, META, rect(r.x + 28.0, y + 26.0, x - r.x - 36.0, 18.0), Align::Left, c.muted);
+        ui.p.label(&a, BODY, rect(r.x + 20.0, y + 2.0, x - r.x - 28.0, 18.0), Align::Left, c.ink);
+        ui.p.label(&b, META, rect(r.x + 20.0, y + 20.0, x - r.x - 28.0, 16.0), Align::Left, c.muted);
     }
     act
 }
 
 fn line(ui: &mut Ui, l: &Line, i: usize, r: Rect) -> bool {
     let c = ui.c();
-    let p = ui.press(id("preview line", i), r.inset(1.0), 14.0, 0.99);
-    ui.p.slab(r.inset(1.0), 14.0, fade(c.ink, 0.05 * p.hover));
-    ui.icon(if l.dir { icons::FOLDER } else { kind_icon(kind_of(&l.name)) }, rect(r.x + 10.0, r.y, 24.0, r.h), 18.0, c.ink);
+    let p = ui.press(id("preview line", i), r.inset(1.0), 9.0, 0.99);
+    ui.p.slab(r.inset(1.0), 9.0, fade(c.ink, 0.05 * p.hover));
+    ui.icon(if l.dir { icons::FOLDER } else { kind_icon(kind_of(&l.name)) }, rect(r.x + 8.0, r.y, 20.0, r.h), 15.0, c.ink);
     let tail = if l.dir { "Folder".to_string() } else { size(l.size) };
     let tw = ui.p.label(&tail, META, rect(r.right() - 134.0, r.y, 120.0, r.h), Align::Right, c.muted);
-    ui.p.label(&l.name, BODY, rect(r.x + 46.0, r.y, r.w - 78.0 - tw, r.h), Align::Left, c.ink);
+    ui.p.label(&l.name, BODY, rect(r.x + 36.0, r.y, r.w - 66.0 - tw, r.h), Align::Left, c.ink);
     ui.release(p)
 }

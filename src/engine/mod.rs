@@ -4,6 +4,7 @@
 pub mod calendar;
 pub mod files;
 pub mod index;
+pub mod trail;
 pub mod junk;
 pub mod peek;
 #[cfg(feature = "dev")]
@@ -74,17 +75,21 @@ pub struct Load {
 
 /// What a worker found out.
 pub enum News {
-    Junk(Vec<junk::Item>),
+    /// What can be cleaned, and when its sizes were taken.
+    Junk(Vec<junk::Item>, i64),
+    /// The index with its list of files, read from the disk.
+    Files(Option<Box<index::Index>>),
     Programs(Vec<Program>),
-    Icon(String, Option<Vec<u32>>),
+    Icons(Vec<(String, Option<Vec<u32>>)>),
     Startup(Vec<Startup>),
-    /// Name of a startup entry, the state it should have had, and whether that worked.
-    Switched(String, bool, bool),
+    /// A startup entry in the state it should have, and whether that worked.
+    Switched(Startup, bool),
     Load(Load),
     Drives(Vec<Drive>, (u64, usize)),
     /// The number of a task that came to its end, and what came out of it.
     Over(u64, tasks::Outcome),
-    Keep(String),
+    /// The folder that was chosen, if any.
+    Keep(Option<String>),
     /// A preview, and the number it was asked for with.
     Looked(u64, Box<peek::Seen>),
     /// The newer version there is, if any.
@@ -101,17 +106,22 @@ pub struct Done {
     /// Things that are in use and stayed.
     pub left: usize,
     pub auto: bool,
-    /// Permission for Windows' own part was refused.
+    /// Permission for Windows' own part was refused, or Windows did not empty the bin.
     pub refused: bool,
 }
 
 static NEWS: Mutex<Vec<News>> = Mutex::new(Vec::new());
 
 pub fn tell(n: News) {
-    if let Ok(mut q) = NEWS.lock() {
-        q.push(n);
+    let Ok(mut q) = NEWS.lock() else { return };
+    q.push(n);
+    // The window takes all of it at once, so one call is enough for many.
+    if q.len() == 1 {
+        crate::window::poke();
     }
-    crate::window::poke();
+}
+pub fn news_waits() -> bool {
+    NEWS.lock().is_ok_and(|q| !q.is_empty())
 }
 pub fn news() -> Vec<News> {
     NEWS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default()
@@ -128,15 +138,22 @@ pub fn want_icon(spec: String) {
         return;
     }
     work(|| {
+        // Handed over in portions: every one of them is a new picture of the window.
+        let (mut done, mut since) = (vec![], std::time::Instant::now());
         loop {
             let Ok(mut q) = ICONS.lock() else { return };
-            let Some(s) = q.0.pop() else {
+            let next = q.0.pop();
+            if next.is_none() {
                 *q = (Vec::new(), false);
-                return;
-            };
+            }
             drop(q);
+            if !done.is_empty() && (next.is_none() || since.elapsed().as_millis() > 150) {
+                tell(News::Icons(std::mem::take(&mut done)));
+                since = std::time::Instant::now();
+            }
+            let Some(s) = next else { return };
             let i = win::icon(&s);
-            tell(News::Icon(s, i));
+            done.push((s, i));
         }
     });
 }

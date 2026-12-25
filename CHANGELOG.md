@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.2.0]
+
+- A new look in honey: warm light and dark themes, a colour for every kind of thing, cards with depth, and a new icon.
+- It moves: light drifts behind the window, the drive is a glass ball with liquid as high as the drive is full, cards come in one after the other, icons fly to their page, and everything answers the pointer. With animations switched off in Windows, all of this stands still.
+- The compositor of Windows does most of that by itself, and only what changed is painted. A window at rest takes no processor time.
+- Looking again reads only the folders that changed, by the journal that Windows keeps of its drives. Once a week, and on drives without a journal, everything is read.
+- Opening the program no longer reads the drives again. What the last look found is kept on the disk and shown at once; it looks again once a day, or with *Look again* on the first screen or F5.
+- A smaller window, 700 by 520 at first and down to 640 by 500, with everything on it: what can go, one suggestion, all ten tools and the week.
+- Every screen arranges itself by the size of the window. A larger first screen shows more suggestions, larger tools and the week as a chart; lists become tables with columns; the clean-up shows what is chosen beside its list; settings stand in up to three columns.
+- The inner screens are designed anew: one surface with sections and quiet lines, startup entries for you apart from those for everyone, and the dials of the system beside its list.
+- Every screen is tidier and tighter: one bar for the clean-up, the storage legend beside its ring, settings that fit without scrolling.
+- Far less memory while nothing happens: the list of files stays on the disk until a screen needs it, and a window left alone, or in the tray, hands back what it does not need.
+- Far less work for the processor: only what moves or answers the pointer is drawn again, the system screen looks every two and a half seconds, and the background stands still after 20 seconds without input.
+- *Empty Recycle Bin* is always on the first screen, with the size of what is in it, and asks before it empties. The size is looked at again whenever the window comes to the front.
+- *Select all* above every list of files, which after a search takes only what was found. Until now only Ctrl+A did that.
+- Fixed: the Recycle Bin could be emptied a second time from its suggestion while it was still being emptied. The suggestion now goes at once and comes back only if Windows refuses.
+- Fixed: a startup entry could be switched, a folder asked for, and an app or its uninstaller opened several times by pressing quickly.
+- Fixed: sizes from before a clean could come back when a scan ended after it; they are taken again.
+- Fixed: a press meant for one suggestion could hit the next one that had just moved into its place.
+
 ## [1.1.0]
 
 - Updates from inside the program: *Settings › Version* shows the version, looks for a new one and installs it. By itself it looks once a day; that can be switched off. Every download is compared with the checksum of its release.

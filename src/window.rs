@@ -13,6 +13,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{GetProcessHeap, HeapCompact};
 use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::*;
@@ -29,10 +30,10 @@ pub const WM_ENGINE: u32 = WM_APP + 1;
 pub const WM_TRAY: u32 = WM_APP + 2;
 pub const CLASS: windows::core::PCWSTR = w!("CleanerWindow");
 /// Height of the strip at the top that moves the window.
-pub const STRIP: f32 = 44.0;
+pub const STRIP: f32 = 36.0;
 /// Below this the screens would have to leave things out.
-const MIN: (f32, f32) = (660.0, 540.0);
-const FIRST: (f32, f32) = (1160.0, 800.0);
+const MIN: (f32, f32) = (640.0, 500.0);
+const FIRST: (f32, f32) = (700.0, 520.0);
 /// NIN_BALLOONUSERCLICK, which the bindings leave out.
 const BALLOON_CLICKED: u32 = WM_USER + 5;
 /// Radius of the corners where Windows does not round them itself.
@@ -41,8 +42,14 @@ const CORNER: f32 = 12.0;
 const GRIP: f32 = 6.0;
 const GRIP_CORNER: f32 = 16.0;
 /// Pictures per second for things that only breathe or wait, and while another window has the attention.
-const AMBIENT: u32 = 30;
+const AMBIENT: u32 = 20;
+/// The same for the opening.
+const BRISK: u32 = 30;
 const ASIDE: u32 = 90;
+/// After this long without a frame or a message, memory that is only kept in store goes back to Windows.
+const REST: u32 = 2000;
+/// Seconds without a hand on mouse or keyboard after which the background stands still.
+const DOZE: f64 = 20.0;
 const TIMER_MOVE: usize = 1;
 const TIMER_CHORES: usize = 2;
 
@@ -95,10 +102,15 @@ struct Window {
     dirty: bool,
     shown: bool,
     tracking: bool,
+    /// Nothing happened for a while, and the memory was given back.
+    rests: bool,
     /// Another window hides this one completely, so nothing is drawn.
     covered: bool,
     /// Windows does not round this window, so its shape is cut here.
     cut: bool,
+    /// When someone last did something here, and whether the background stands still because nobody does.
+    touched: f64,
+    dozes: bool,
     /// Refreshes of the display per second.
     hz: u32,
     taskbar_created: u32,
@@ -190,6 +202,7 @@ impl Window {
         let ui = self.ui.as_mut().unwrap();
         ui.p.wait();
         self.dirty = false;
+        self.rests = false;
         ui.begin(seconds());
         #[cfg(feature = "dev")]
         let t = Instant::now();
@@ -208,7 +221,7 @@ impl Window {
         }
         #[cfg(feature = "dev")]
         self.script.after(ui);
-        let visible = match drawn.and_then(|_| ui.p.present(if ui.ambient && !ui.animating { (self.hz / AMBIENT).clamp(1, 4) } else { 1 })) {
+        let visible = match drawn.and_then(|_| ui.p.present(if ui.ambient && !ui.animating { (self.hz / if ui.brisk { BRISK } else { AMBIENT }).clamp(1, 4) } else { 1 })) {
             Ok(v) => v,
             Err(e) => {
                 // The graphics device went away: a driver update, a crash, or a switch of graphics cards.
@@ -266,6 +279,15 @@ impl Window {
             self.shown = true;
             self.frame();
         }
+        // For checks beside a person at work: behind all other windows, and without the keyboard.
+        #[cfg(feature = "dev")]
+        if std::env::var_os("CLEANER_ASIDE").is_some() {
+            unsafe {
+                let _ = SetWindowPos(self.hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            }
+            self.dirty = true;
+            return;
+        }
         unsafe {
             let _ = ShowWindow(self.hwnd, if IsIconic(self.hwnd).as_bool() { SW_RESTORE } else { SW_SHOW });
             let _ = SetForegroundWindow(self.hwnd);
@@ -281,9 +303,29 @@ impl Window {
         }
         self.ui = None;
         self.app.hidden();
+        self.rest();
+    }
+
+    /// Gives back all memory that is not needed to wait. What is needed again comes back by itself.
+    fn rest(&mut self) {
+        self.rests = true;
+        if let Some(ui) = &self.ui {
+            ui.p.rest();
+        }
         unsafe {
+            if let Ok(h) = GetProcessHeap() {
+                HeapCompact(h, Default::default());
+            }
             let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
         }
+    }
+
+    /// Takes in what the workers found.
+    fn news(&mut self) {
+        self.app.receive();
+        self.dirty = true;
+        self.rests = false;
+        self.update_tray();
     }
 
     fn update_tray(&mut self) {
@@ -298,6 +340,32 @@ impl Window {
         }
     }
 
+    /// Someone is at the window, so what is behind the interface moves.
+    fn touched(&mut self) {
+        self.touched = seconds();
+        if std::mem::take(&mut self.dozes)
+            && let Some(ui) = &mut self.ui
+        {
+            ui.p.resume(self.touched, true);
+        }
+    }
+    /// Lets the background stand still after a while without anyone at the window, so that the graphics card can rest as
+    /// well. Returns the milliseconds until then.
+    fn doze(&mut self) -> u32 {
+        if self.dozes || unsafe { GetForegroundWindow() } != self.hwnd {
+            return u32::MAX;
+        }
+        let left = self.touched + DOZE - seconds();
+        if left > 0.0 {
+            return (left * 1000.0).ceil() as u32 + 1;
+        }
+        if let Some(ui) = &mut self.ui {
+            ui.p.pause(seconds());
+            self.dozes = true;
+        }
+        u32::MAX
+    }
+
     fn at(&mut self, l: LPARAM, screen: bool) {
         let mut p = POINT { x: l.0 as i16 as i32, y: (l.0 >> 16) as i16 as i32 };
         if screen {
@@ -310,7 +378,9 @@ impl Window {
             let (x, y) = (p.x as f32 / s, p.y as f32 / s);
             if ui.input.x != x || ui.input.y != y {
                 (ui.input.x, ui.input.y) = (x, y);
-                self.dirty = true;
+                // As long as it stays on the same thing, there is nothing new to see.
+                self.dirty |= ui.pointer_matters();
+                self.touched();
             }
         }
     }
@@ -319,12 +389,14 @@ impl Window {
         if let Some(ui) = &mut self.ui {
             if down { ui.mouse_down(double) } else { ui.mouse_up() }
             self.dirty = true;
+            self.touched();
         }
     }
 
     fn key(&mut self, vk: VIRTUAL_KEY) -> bool {
         let held = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) < 0 };
         let (ctrl, shift, alt) = (held(VK_CONTROL), held(VK_SHIFT), held(VK_MENU));
+        self.touched();
         let Some(ui) = &mut self.ui else { return false };
         self.dirty = true;
         let k = match vk {
@@ -484,6 +556,7 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                     if let Some(ui) = &mut w.ui {
                         ui.input.wheel += turn * if lines == u32::MAX { 500.0 } else { lines as f32 * 34.0 };
                         w.dirty = true;
+                        w.touched();
                     }
                 });
                 done
@@ -539,6 +612,27 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
                 done
             }
+            WM_ACTIVATE => {
+                with(|w| {
+                    (w.touched, w.dozes) = (seconds(), false);
+                    if wp.0 & 0xFFFF != 0 {
+                        // Something may have been thrown away meanwhile.
+                        w.app.model.look_at_drives();
+                    }
+                    w.ui.iter_mut().for_each(|u| match wp.0 & 0xFFFF {
+                        0 => u.p.pause(seconds()),
+                        _ => u.p.resume(seconds(), true),
+                    })
+                });
+                default()
+            }
+            // It was shown or came in front of others.
+            WM_WINDOWPOSCHANGED => {
+                if (*(lp.0 as *const WINDOWPOS)).flags & SWP_NOZORDER == Default::default() {
+                    with(|w| w.ui.iter_mut().for_each(|u| u.p.resume(seconds(), false)));
+                }
+                default()
+            }
             WM_ERASEBKGND => LRESULT(1),
             WM_PAINT => {
                 let _ = ValidateRect(Some(hwnd), None);
@@ -566,6 +660,7 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                             w.frame();
                         }
                     } else {
+                        w.rests = false;
                         w.app.chores(w.shown);
                         w.update_tray();
                     }
@@ -573,11 +668,7 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 done
             }
             WM_ENGINE => {
-                with(|w| {
-                    w.app.receive();
-                    w.dirty = true;
-                    w.update_tray();
-                });
+                with(|w| w.news());
                 done
             }
             WM_TRAY => {
@@ -754,11 +845,12 @@ pub fn run(app: App, background: bool) -> Result<()> {
         let title = wide("Cleaner");
         let place = app.model.settings.place;
         let hwnd = CreateWindowExW(
-            Default::default(), CLASS, pcw(&title), WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 800, 600, None, None, Some(instance()), None,
+            // The compositor has all the pictures, so Windows needs to keep none of its own.
+            WS_EX_NOREDIRECTIONBITMAP, CLASS, pcw(&title), WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 800, 600, None, None, Some(instance()), None,
         )?;
         HWND_NOW.store(hwnd.0 as isize, Ordering::Relaxed);
         let mut w = Box::new(Window {
-            hwnd, ui: None, app, tray: None, dirty: true, shown: false, tracking: false, covered: false, cut: false, hz: 60,
+            hwnd, ui: None, app, tray: None, dirty: true, shown: false, tracking: false, rests: false, covered: false, cut: false, touched: seconds(), dozes: false, hz: 60,
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")), show_me: show_message(),
             #[cfg(feature = "dev")]
             script: crate::dev::Script::new(),
@@ -800,6 +892,7 @@ pub fn run(app: App, background: bool) -> Result<()> {
             }
         } else {
             with(|w| w.app.hidden());
+            with(|w| w.rest());
         }
 
         let mut msg = MSG::default();
@@ -813,10 +906,15 @@ pub fn run(app: App, background: bool) -> Result<()> {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
+            // Work may have reported in the middle of something else, when nobody could listen.
+            if crate::engine::news_waits() {
+                with(|w| w.news());
+            }
             let wait = with(|w| {
                 if !w.shown || IsIconic(w.hwnd).as_bool() {
                     return u32::MAX;
                 }
+                let doze = w.doze();
                 let due = w.ui.as_ref().and_then(|u| u.wake).is_some_and(|t| seconds() >= t);
                 if w.covered {
                     w.covered = w.ui.as_ref().is_some_and(|u| u.p.covered());
@@ -828,17 +926,22 @@ pub fn run(app: App, background: bool) -> Result<()> {
                 if w.dirty || due || w.ui.as_ref().is_none_or(|u| u.moving()) {
                     if w.frame() {
                         // While another window has the attention, what only breathes does so in larger steps.
-                        let resting = w.ui.as_ref().is_some_and(|u| u.ambient && !u.animating) && !w.dirty;
+                        let resting = w.ui.as_ref().is_some_and(|u| u.ambient && !u.brisk && !u.animating) && !w.dirty;
                         return if resting && GetForegroundWindow() != w.hwnd { ASIDE } else { 0 };
                     }
                     w.covered = w.ui.is_some();
                     return 100;
                 }
-                w.ui.as_ref().and_then(|u| u.wake).map_or(u32::MAX, |t| ((t - seconds()) * 1000.0).ceil().max(1.0) as u32)
+                w.ui.as_ref().and_then(|u| u.wake).map_or(u32::MAX, |t| ((t - seconds()) * 1000.0).ceil().max(1.0) as u32).min(doze)
             })
             .unwrap_or(10);
             if wait > 0 {
-                MsgWaitForMultipleObjectsEx(None, wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                let rests = with(|w| w.rests).unwrap_or(true);
+                let quiet = wait > REST && !rests;
+                let r = MsgWaitForMultipleObjectsEx(None, if quiet { REST } else { wait }, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                if quiet && r == WAIT_TIMEOUT {
+                    with(|w| w.rest());
+                }
             }
         }
     }

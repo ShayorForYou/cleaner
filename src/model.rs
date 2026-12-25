@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use crate::engine::index::{self, Index};
 use crate::engine::junk::{self, DAY, Group, Item, Roots};
-use crate::engine::store::{self, Clean, Every, Settings};
+use crate::engine::store::{self, Clean, Every, Settings, Sizes};
 use crate::engine::suggest::{Facts, Suggestion, suggest};
 use crate::engine::tasks::{Job, Kind, Outcome, Queue};
 use crate::engine::twins::{self, Set};
@@ -34,6 +34,15 @@ fn pretend(p: &junk::Progress, ms: u64, mut step: impl FnMut(u64)) -> bool {
     true
 }
 
+/// The Recycle Bin belongs on the list as well, and Windows knows its size at once.
+fn with_bin(mut items: Vec<Item>) -> Vec<Item> {
+    items.extend(bin_item(win::bin()));
+    items
+}
+fn bin_item((size, files): (u64, usize)) -> Option<Item> {
+    (files > 0).then(|| Item { size, files, ..Item::new(Group::Bin, "Recycle Bin", vec![]) })
+}
+
 /// Something that just happened, for a short message at the bottom.
 pub enum Said {
     Text(String),
@@ -41,6 +50,14 @@ pub enum Said {
     Binned(usize, u64),
     /// The new version waits for this one to end.
     Replaced,
+}
+
+/// What was found is shown again for this long before the program looks anew by itself.
+const FRESH: i64 = DAY;
+
+fn fresh(at: i64) -> bool {
+    // A clock that was set back counts as old.
+    (0..FRESH).contains(&(files::now() - at))
 }
 
 /// Range, day, index and history.
@@ -55,7 +72,13 @@ pub struct Model {
     pub picked: Vec<bool>,
     /// Which of the items are being cleaned already, or wait for it.
     pub taken: Vec<bool>,
+    /// When the sizes of the items were taken.
+    pub looked_at: i64,
+    /// Often only the sums; see [`Model::need_files`].
     pub index: Option<Arc<Index>>,
+    /// A screen shows files, so the list of them stays in memory.
+    files_wanted: bool,
+    fetching: bool,
     pub twins: Option<Arc<Vec<Set>>>,
     /// Files that are being removed, or wait for it.
     pub leaving: HashSet<u32>,
@@ -81,6 +104,12 @@ pub struct Model {
     /// Without the internet it tries again an hour later.
     look_again: i64,
     pub scanning: bool,
+    /// Something changed while the sizes were being taken, so they are taken once more before they count.
+    look_twice: bool,
+    /// The window for choosing a folder is open.
+    choosing: bool,
+    /// Startup entries whose change is on its way to Windows, by name and whether they belong to the user.
+    switching: HashSet<(String, bool)>,
     /// Someone asked for duplicates while the index was not there yet.
     want_twins: bool,
     /// The chart as it was made last, and what from.
@@ -137,10 +166,18 @@ impl Model {
     pub fn busy(&self) -> bool {
         self.scanning || self.indexing()
     }
+    /// The Recycle Bin is being emptied or will be, by itself or as part of a clean.
+    pub fn emptying(&self) -> bool {
+        self.tasks.all().iter().any(|t| t.items.iter().any(|i| i.0 == Group::Bin))
+    }
 
     // ── work in the background ──
 
     fn add(&mut self, kind: Kind, total: u64, items: Vec<(Group, String)>, paths: Vec<String>, job: Job) -> u64 {
+        // They are taken anew afterwards. If the program ends before that, old ones would be wrong.
+        if kind.removes() && self.on_disk() {
+            store::forget_sizes();
+        }
         let id = self.tasks.add(kind, total, items, paths, job);
         self.mark();
         self.pump();
@@ -181,6 +218,8 @@ impl Model {
 
     pub fn look_for_update(&mut self, asked: bool) {
         if !matches!(self.update, State::Idle | State::Current | State::Failed(_)) {
+            // It is at it already, but from here on someone waits for the answer.
+            self.now |= asked;
             return;
         }
         self.now = asked;
@@ -222,12 +261,23 @@ impl Model {
 
     // ── scanning ──
 
-    /// Looks at everything. `again` also when it was looked at a moment ago.
+    /// Shows what is known and looks at what is not. What was found less than a day ago is taken from the disk, unless
+    /// `again` asks for a new look.
     pub fn scan(&mut self, again: bool) {
-        self.look_for_junk();
+        if self.index.is_none() && !again && self.on_disk() {
+            self.index = Index::load(&store::index_file(), false).map(Arc::new);
+        }
+        if again {
+            if !self.scanning {
+                self.look_for_junk();
+            }
+        } else {
+            self.recall_junk();
+        }
         self.look_at_drives();
         self.look_at_startup();
-        let old = self.index.as_ref().is_none_or(|x| files::now() - x.at > 1800);
+        self.think();
+        let old = self.index.as_ref().is_none_or(|x| !fresh(x.at));
         if (again || old) && !self.indexing() {
             // Numbers of files mean something else in a new index, so what compares the old one starts over.
             self.want_twins |= self.tasks.of(Kind::Twins).is_some();
@@ -254,34 +304,94 @@ impl Model {
             if !home.is_empty() {
                 roots.push(home.clone());
             }
-            Outcome::Indexed(Box::new(index::build(&roots, &home, &kept, &p.files, &p.stop)))
+            let mut x = index::build(&roots, &home, &kept, Some(&store::folders_file()), &p.files, &p.stop);
+            // Half a look is worth nothing.
+            if !p.stop.load(Relaxed) {
+                x.save(&store::index_file());
+            }
+            Outcome::Indexed(Box::new(x))
         })
     }
-    pub fn look_for_junk(&mut self) {
-        // While something is removed the sizes would be wrong a moment later. It is looked at again afterwards.
+    /// Whether what was found is kept on the disk. A made-up PC is not, and tests leave the real one alone.
+    fn on_disk(&self) -> bool {
+        #[cfg(feature = "dev")]
+        if sample() {
+            return false;
+        }
+        !cfg!(test)
+    }
+    /// A screen that shows files opens or closes. Only in between is the list of them in memory.
+    pub fn need_files(&mut self, on: bool) {
+        self.files_wanted = on;
+        let Some(x) = &mut self.index else { return };
+        if !on && x.full && x.stored {
+            Arc::make_mut(x).lighten();
+        } else if on && !x.full && !self.fetching {
+            self.fetching = true;
+            work(|| tell(News::Files(Index::load(&store::index_file(), true).map(Box::new))));
+        }
+    }
+    /// The index with its files, read right now if they are not in memory.
+    fn whole(&mut self) -> Option<Arc<Index>> {
+        if self.index.as_ref().is_some_and(|x| !x.full) {
+            self.take_files(Index::load(&store::index_file(), true));
+        }
+        self.index.clone()
+    }
+    /// The list of files came from the disk. Without it there is nothing to show, so the drives are read again.
+    fn take_files(&mut self, x: Option<Index>) {
+        match x {
+            Some(x) if self.index.as_ref().is_none_or(|i| i.at == x.at) => self.index = Some(Arc::new(x)),
+            // A newer look came in between.
+            Some(_) => self.need_files(self.files_wanted),
+            None if self.index.as_ref().is_some_and(|i| !i.full) => {
+                self.index = None;
+                if !self.indexing() {
+                    let job = self.index_job();
+                    self.add(Kind::Index, 0, vec![], vec![], job);
+                }
+            }
+            None => {}
+        }
+    }
+    /// Sizes from the last look. Only what they belong to is read anew, which takes a moment.
+    fn recall_junk(&mut self) {
+        let Some(s) = self.on_disk().then(Sizes::load).flatten().filter(|s| fresh(s.at)) else { return self.look_for_junk() };
         if self.scanning || self.tasks.removing() {
             return;
         }
         self.scanning = true;
+        work(move || {
+            let items = junk::remembered(junk::catalog(&Roots::of_this_pc()), &s);
+            tell(News::Junk(with_bin(items), s.at));
+        });
+    }
+    pub fn look_for_junk(&mut self) {
+        // While something is removed the sizes would be wrong a moment later. It is looked at again afterwards.
+        if self.scanning || self.tasks.removing() {
+            self.look_twice |= self.scanning;
+            return;
+        }
+        self.scanning = true;
+        self.look_twice = false;
         #[cfg(feature = "dev")]
         if sample() {
             return work(|| {
                 std::thread::sleep(std::time::Duration::from_millis(900));
-                tell(News::Junk(sample::junk()));
+                tell(News::Junk(sample::junk(), files::now()));
             });
         }
         let kept = self.settings.kept.clone();
         work(move || {
             let r = Roots::of_this_pc();
-            let mut items = junk::measure(junk::catalog(&r), &r, &kept);
-            let (size, files) = win::bin();
-            if files > 0 {
-                items.push(Item { size, files, ..Item::new(Group::Bin, "Recycle Bin", vec![]) });
-            }
-            tell(News::Junk(items));
+            let items = junk::measure(junk::catalog(&r), &r, &kept);
+            let at = files::now();
+            Sizes { at, list: items.iter().map(|i| (i.group as usize, i.name.clone(), i.size, i.files)).collect() }.save();
+            tell(News::Junk(with_bin(items), at));
         });
     }
-    fn look_at_drives(&mut self) {
+    /// Free room, and what is in the Recycle Bin. Both change outside of this program as well.
+    pub fn look_at_drives(&mut self) {
         #[cfg(feature = "dev")]
         if sample() {
             return;
@@ -324,7 +434,14 @@ impl Model {
             return;
         }
         // The job owns the index and lets go of it before the news arrives, so it can be changed in place again.
-        self.add(Kind::Twins, 0, vec![], vec![], Box::new(move |p| Outcome::Twins(twins::find(&x, p))));
+        let job: Job = Box::new(move |p| {
+            if x.full {
+                return Outcome::Twins(twins::find(&x, p));
+            }
+            let list = Index::load(&store::index_file(), true).filter(|f| f.at == x.at);
+            Outcome::Twins(list.map(|x| twins::find(&x, p)).unwrap_or_default())
+        });
+        self.add(Kind::Twins, 0, vec![], vec![], job);
     }
     /// Fetches a preview. It comes in as `looked` with the number returned here.
     pub fn look(&mut self, t: peek::Target) -> u64 {
@@ -360,17 +477,17 @@ impl Model {
                 if sample() {
                     t += 1;
                     tell(News::Load(sample::load(t)));
-                    std::thread::sleep(std::time::Duration::from_millis(1200));
+                    std::thread::sleep(std::time::Duration::from_millis(2500));
                     continue;
                 }
                 let first = before == (0, 0);
                 tell(News::Load(win::load(&mut before)));
-                std::thread::sleep(std::time::Duration::from_millis(if first { 300 } else { 1500 }));
+                std::thread::sleep(std::time::Duration::from_millis(if first { 300 } else { 2500 }));
             }
         });
     }
-    /// The icon of a program. The first call fetches it.
-    pub fn icon(&mut self, spec: &str) -> Option<&Vec<u32>> {
+    /// Hands over the icon of a program. The first call fetches it. Once it is on the graphics card nobody needs it here.
+    pub fn icon(&mut self, spec: &str) -> Option<Vec<u32>> {
         if spec.is_empty() {
             return None;
         }
@@ -378,7 +495,8 @@ impl Model {
             self.icons.insert(spec.into(), None);
             want_icon(spec.to_string());
         }
-        self.icons.get(spec).and_then(|i| i.as_ref())
+        self.icons.get(spec)?.as_ref()?;
+        self.icons.remove(spec).flatten()
     }
 
     // ── choosing ──
@@ -464,7 +582,11 @@ impl Model {
             return;
         }
         let total = self.safe_bytes();
-        let names = self.items.iter().flatten().enumerate().filter(|(n, i)| i.group.safe() && self.open(*n)).map(|(_, i)| (i.group, i.name.clone())).collect();
+        let names: Vec<(Group, String)> = self.items.iter().flatten().enumerate().filter(|(n, i)| i.group.safe() && self.open(*n)).map(|(_, i)| (i.group, i.name.clone())).collect();
+        // A clean that is going on has all of it already.
+        if names.is_empty() && self.tasks.of(Kind::Clean).is_some() {
+            return;
+        }
         #[cfg(feature = "dev")]
         if sample() {
             let job: Job = Box::new(move |_| Outcome::Cleaned(Done { bytes: 1 << 30, files: 900, auto: !asked, ..Default::default() }));
@@ -498,7 +620,7 @@ impl Model {
 
     /// Moves files to the Recycle Bin. Copies are first compared byte by byte with the one that stays.
     pub fn remove(&mut self, mut ids: Vec<u32>) {
-        let Some(x) = self.index.clone() else { return };
+        let Some(x) = self.whole() else { return };
         ids.retain(|i| !self.leaving.contains(i) && !x.dead(*i as usize));
         let sets = self.twins.clone().unwrap_or_default();
         twins::leave_one(&sets, &mut ids);
@@ -558,7 +680,7 @@ impl Model {
         self.add(Kind::Recycle, total, vec![], paths, job);
     }
     pub fn empty_bin(&mut self) {
-        if self.tasks.of(Kind::EmptyBin).is_some() {
+        if self.emptying() {
             return;
         }
         let items = vec![(Group::Bin, "Recycle Bin".to_string())];
@@ -576,29 +698,33 @@ impl Model {
             // Files may have come in while it waited.
             let (size, files) = win::bin();
             let ok = win::empty_bin();
-            Outcome::Cleaned(if ok { Done { bytes: size, files, ..Default::default() } } else { Done::default() })
+            Outcome::Cleaned(if ok { Done { bytes: size, files, ..Default::default() } } else { Done { refused: files > 0, ..Default::default() } })
         });
         self.add(Kind::EmptyBin, 0, items, vec![], job);
     }
     pub fn switch(&mut self, i: usize) {
         let Some(s) = self.startup.as_mut().and_then(|s| s.get_mut(i)) else { return };
+        // Two changes at once could reach Windows in the wrong order.
+        if self.switching.contains(&(s.name.clone(), s.user)) {
+            return;
+        }
         s.on = !s.on;
         let s = s.clone();
         #[cfg(feature = "dev")]
         if sample() {
             return;
         }
+        self.switching.insert((s.name.clone(), s.user));
         work(move || {
             let ok = win::set_startup(&s, s.on);
-            tell(News::Switched(s.name, s.on, ok));
+            tell(News::Switched(s, ok));
         });
     }
     pub fn add_kept(&mut self) {
-        work(|| {
-            if let Some(p) = win::pick_folder() {
-                tell(News::Keep(p));
-            }
-        });
+        if std::mem::replace(&mut self.choosing, true) {
+            return;
+        }
+        work(|| tell(News::Keep(win::pick_folder())));
     }
     pub fn drop_kept(&mut self, i: usize) {
         self.settings.kept.remove(i);
@@ -610,8 +736,14 @@ impl Model {
         }
         self.settings.save();
         self.forget_files();
+        let was = self.scanning;
         self.items = None;
+        if self.on_disk() {
+            store::forget_found();
+        }
         self.scan(true);
+        // A look that was going on already knows nothing of the change.
+        self.look_twice |= was;
     }
     pub fn put_off(&mut self, key: &str) {
         self.settings.later.retain(|l| l.0 != key);
@@ -646,6 +778,7 @@ impl Model {
         self.tasks.stop_all(|k| !k.removes());
         self.want_twins = false;
         self.index = None;
+        self.files_wanted = false;
         self.twins = None;
         self.leaving = HashSet::new();
         self.chart = None;
@@ -655,7 +788,9 @@ impl Model {
 
     pub fn think(&mut self) {
         self.suggestions = suggest(&Facts {
-            junk: self.safe_bytes(), index: self.index.as_deref(), twins: self.twins.as_ref().map(|t| t.as_slice()), bin: self.bin, startup: self.startup.as_deref(),
+            junk: self.safe_bytes(), index: self.index.as_deref(), twins: self.twins.as_ref().map(|t| t.as_slice()),
+            // What is on its way out is nothing to suggest any more.
+            bin: if self.emptying() { (0, 0) } else { self.bin }, startup: self.startup.as_deref(),
             drive: self.drives.first(), settings: &self.settings, now: files::now(),
         });
     }
@@ -666,8 +801,25 @@ impl Model {
         let mut changed = false;
         for n in news() {
             match n {
-                News::Junk(mut items) => {
+                News::Files(x) => {
+                    self.fetching = false;
+                    // The screen may have been left again.
+                    if self.files_wanted {
+                        self.take_files(x.map(|x| *x));
+                        self.mark();
+                    }
+                }
+                News::Junk(mut items, at) => {
                     self.scanning = false;
+                    // Something was cleaned or a folder was kept while it looked. Old sizes would bring back what is gone.
+                    if self.look_twice {
+                        self.look_twice = false;
+                        self.look_for_junk();
+                        if self.scanning {
+                            continue;
+                        }
+                    }
+                    self.looked_at = at;
                     if let Some(e) = self.index.as_ref().and_then(|x| junk::empty_folders(&x.empty)) {
                         items.retain(|i| i.group != Group::Empty);
                         items.push(e);
@@ -675,8 +827,8 @@ impl Model {
                     self.take_items(items);
                 }
                 News::Programs(p) => self.programs = Some(Arc::new(p)),
-                News::Icon(s, i) => {
-                    self.icons.insert(s, i);
+                News::Icons(v) => {
+                    self.icons.extend(v);
                     continue;
                 }
                 News::Looked(id, s) => {
@@ -720,10 +872,11 @@ impl Model {
                     continue;
                 }
                 News::Startup(s) => self.startup = Some(s),
-                News::Switched(name, on, ok) => {
+                News::Switched(it, ok) => {
+                    self.switching.remove(&(it.name.clone(), it.user));
                     if !ok {
-                        if let Some(s) = self.startup.iter_mut().flatten().find(|s| s.name == name) {
-                            s.on = !on;
+                        if let Some(s) = self.startup.iter_mut().flatten().find(|s| (&s.name, s.user) == (&it.name, it.user)) {
+                            s.on = !it.on;
                         }
                         self.said.push(Said::Text("Windows did not allow that change".into()));
                     }
@@ -734,7 +887,7 @@ impl Model {
                 }
                 News::Drives(d, bin) => {
                     self.drives = d;
-                    self.bin = bin;
+                    self.bin_is(bin);
                 }
                 News::Over(id, o) => {
                     // Work that was given up may still report. Nobody waits for it.
@@ -753,7 +906,7 @@ impl Model {
                         Outcome::Indexed(x) => self.indexed(*x),
                         Outcome::Twins(mut t) => {
                             // Some may have gone to the bin while the rest was still being compared.
-                            if let Some(x) = &self.index {
+                            if let Some(x) = self.whole() {
                                 t.iter_mut().for_each(|s| s.files.retain(|f| !x.dead(*f as usize)));
                                 t.retain(|s| s.files.len() > 1);
                             }
@@ -761,6 +914,7 @@ impl Model {
                         }
                     }
                     self.mark();
+                    self.need_files(self.files_wanted);
                     if t.kind.removes() {
                         self.look_for_junk();
                         self.look_at_drives();
@@ -768,7 +922,8 @@ impl Model {
                     self.pump();
                 }
                 News::Keep(p) => {
-                    if !self.settings.kept.iter().any(|k| k.eq_ignore_ascii_case(&p)) {
+                    self.choosing = false;
+                    if let Some(p) = p.filter(|p| !self.settings.kept.iter().any(|k| k.eq_ignore_ascii_case(p))) {
                         self.settings.kept.push(p);
                         self.kept_changed();
                     }
@@ -824,10 +979,18 @@ impl Model {
     }
     fn recycled(&mut self, r: &[(String, u64, bool)]) {
         let gone: Vec<&(String, u64, bool)> = r.iter().filter(|r| r.2).collect();
+        if !gone.is_empty() {
+            self.whole();
+        }
         if let Some(x) = &mut self.index {
             // By path, because the index may be a newer one by now.
             let ids: HashSet<u32> = x.find(&gone.iter().map(|g| g.0.as_str()).collect()).into_iter().collect();
-            Arc::make_mut(x).forget(&ids.iter().copied().collect::<Vec<_>>());
+            let x = Arc::make_mut(x);
+            x.forget(&ids.iter().copied().collect::<Vec<_>>());
+            // A list that could not be written stays in memory.
+            if x.stored {
+                x.save(&store::index_file());
+            }
             if let Some(t) = &mut self.twins {
                 let t = Arc::make_mut(t);
                 t.iter_mut().for_each(|s| s.files.retain(|f| !ids.contains(f)));
@@ -851,6 +1014,17 @@ impl Model {
         self.chart = None;
         if std::mem::take(&mut self.want_twins) {
             self.look_for_twins();
+        }
+    }
+
+    /// The list of the clean-up says the same about the bin as the first screen.
+    fn bin_is(&mut self, bin: (u64, usize)) {
+        self.bin = bin;
+        let listed = self.items.iter().flatten().find(|i| i.group == Group::Bin).map_or((0, 0), |i| (i.size, i.files));
+        if listed != bin && !self.emptying() && let Some(mut items) = self.items.clone() {
+            items.retain(|i| i.group != Group::Bin);
+            items.extend(bin_item(bin));
+            self.take_items(items);
         }
     }
 
@@ -945,6 +1119,18 @@ impl Model {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_look_is_good_for_a_day() {
+        let now = files::now();
+        assert_eq!([now, now - DAY + 60, now - DAY - 1, now + 3600].map(fresh), [true, true, false, false]);
+    }
+    #[test]
+    fn remembered_sizes_go_to_what_still_exists() {
+        let s = Sizes { at: 1, list: vec![(Group::Temp as usize, "a".into(), 10, 2), (Group::App as usize, "b".into(), 5, 1), (Group::App as usize, "gone".into(), 9, 1)] };
+        let got = junk::remembered(vec![item(Group::Temp, "a", 0, true), item(Group::Browser, "b", 0, false), item(Group::App, "b", 0, false)], &s);
+        assert_eq!(got.iter().map(|i| (i.group, i.size, i.files, i.busy)).collect::<Vec<_>>(), [(Group::Temp, 10, 2, true), (Group::App, 5, 1, false)]);
+    }
+
     fn with(items: Vec<Item>) -> Model {
         let mut m = Model::default();
         m.take_items(items);
@@ -989,6 +1175,53 @@ mod tests {
         assert_eq!(m.taken, [false, true]);
         m.stop(id);
         assert_eq!((m.taken.clone(), m.safe_bytes()), (vec![false, false], 9));
+    }
+    #[test]
+    fn the_bin_is_emptied_once_and_not_suggested_meanwhile() {
+        let suggested = |m: &Model| m.suggestions.iter().any(|s| s.key == "bin");
+        // By itself, and as a part of a clean that may still wait.
+        for k in [Kind::EmptyBin, Kind::Clean] {
+            let mut m = with(vec![item(Group::Bin, "Recycle Bin", 5 << 30, false)]);
+            m.bin = (5 << 30, 7);
+            m.think();
+            assert!(suggested(&m) && !m.emptying());
+            waiting(&mut m, k, &[(Group::Bin, "Recycle Bin")]);
+            m.mark();
+            m.think();
+            assert!(!suggested(&m) && m.emptying() && !m.open(0), "{k:?}");
+            m.empty_bin();
+            assert_eq!(m.tasks.all().len(), 1, "{k:?}: a second press adds nothing");
+        }
+    }
+    #[test]
+    fn the_list_knows_what_is_in_the_bin_now() {
+        let mut m = with(vec![item(Group::Temp, "a", 10, false), item(Group::Bin, "Recycle Bin", 100, false)]);
+        m.pick_all(true);
+        m.bin_is((300, 3));
+        assert_eq!((m.picked_bytes(), m.picked.clone()), (310, vec![true, true]), "a new size, and the tick stays");
+        m.bin_is((0, 0));
+        assert_eq!((m.items.as_ref().unwrap().len(), m.picked.len(), m.taken.len()), (1, 1, 1));
+        m.bin_is((50, 1));
+        assert_eq!(m.picked, [true, false], "what comes in later is not ticked");
+    }
+    #[test]
+    fn sizes_from_before_a_clean_are_taken_again() {
+        let mut m = Model { scanning: true, ..Default::default() };
+        m.look_for_junk();
+        assert!(m.look_twice, "it was looking already, and what it finds is old");
+        m.look_twice = false;
+        m.scanning = false;
+        waiting(&mut m, Kind::Clean, &[]);
+        m.look_for_junk();
+        assert!(!m.look_twice && !m.scanning, "after the clean it is looked at in any case");
+    }
+    #[test]
+    fn a_startup_entry_changes_once_at_a_time() {
+        let s = Startup { title: "a".into(), name: "a".into(), file: String::new(), on: true, user: true, list: "" };
+        let mut m = Model { startup: Some(vec![s]), ..Default::default() };
+        m.switching.insert(("a".into(), true));
+        m.switch(0);
+        assert!(m.startup.as_ref().unwrap()[0].on, "the change before is not through yet");
     }
     #[test]
     fn what_was_cleaned_leaves_the_list_and_the_other_ticks_stay() {

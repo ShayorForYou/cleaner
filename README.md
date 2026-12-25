@@ -9,13 +9,15 @@ One small program, nothing to set up, and it keeps itself up to date.
 
 [Download](../../releases/latest) · [What's new](CHANGELOG.md) · [![CI](https://github.com/ShayorForYou/cleaner/actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
 
-<img src="docs/home.png" width="100%" alt="The first screen: 3.9 GB can go right now, with a card of suggestions, the week as a chart, and tiles for every tool">
+<img src="docs/home.png" width="100%" alt="The first screen: 3.9 GB can go right now, with one suggestion, the tools in two panels, and the week as a chart">
 
 </div>
 
 ## What it does
 
 **Clean up.** Finds what programs leave behind and removes it with one press. The safe things are chosen already: temporary files, browser and app caches, thumbnails and crash reports. You stay signed in everywhere. Everything else is yours to add: graphics caches, old logs, Windows leftovers, the Recycle Bin, recent items, developer caches and empty folders.
+
+**Empty the Recycle Bin.** One button on the first screen shows how much is in it. It asks first, because what is emptied is gone for good.
 
 **Clean by itself.** Every day, week or month, or when the drive is nearly full. It only takes the safe things, and waits while a game, a film or a presentation fills the screen. It can also empty what has been in the Recycle Bin for more than 30 days. All of this is off until you turn it on.
 
@@ -72,7 +74,7 @@ Get one of these from the [latest release](../../releases/latest):
 
 `SHA256SUMS.txt` in the release has their checksums.
 
-Settings and history are kept in `%APPDATA%\Cleaner`. Uninstalling removes them.
+Settings and history are kept in `%APPDATA%\Cleaner`, together with what the last look found: the sizes and a list of files. So opening Cleaner shows everything at once and does not read the drives again. It looks again once a day, or when you press <kbd>F5</kbd>, and then reads only the folders that changed. The list never leaves the PC, and uninstalling removes all of it.
 
 ## Shortcuts
 
@@ -88,7 +90,11 @@ Settings and history are kept in `%APPDATA%\Cleaner`. Uninstalling removes them.
 
 ## How it stays quick
 
-It is written in Rust and drawn with Direct2D on the graphics card. Shapes, text and shadows are prepared once and used again. All work on files happens away from the interface and uses at most half of the processor, or two threads on battery. When nothing moves, nothing is drawn, and what only waits is drawn about 30 times a second. In the tray it gives its graphics memory and lists back and wakes once every five minutes. A list of 300,000 files takes about 12 MB.
+It is written in Rust and drawn with Direct2D on the graphics card. Shapes, text and shadows are prepared once and used again. All work on files happens away from the interface and uses at most half of the processor, or two threads on battery. Only what changed is painted. The drifting light, the liquid and the cards that come in are moved by the compositor of Windows, which gets each of them once as a picture with a formula; it stops when another window has the focus, or after 20 seconds without input. What only waits is drawn about 20 times a second.
+
+The first look reads every folder. After that Cleaner asks the journal of the drive which folders changed and reads only those, which takes a fraction of a second. Everything is read again once a week, and on drives that keep no journal.
+
+The list of files stays on the disk and is in memory only while a screen shows it. After two seconds of quiet, and in the tray, Cleaner hands back the memory it does not need at that moment; the tray wakes once every five minutes.
 
 Reading the PC starts while the opening animation plays, so nothing waits for it, and a click or a key skips it. If animations are switched off in Windows, they are off here too.
 
